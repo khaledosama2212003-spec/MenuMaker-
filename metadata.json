@@ -1,0 +1,6 @@
+{
+  "name": "Menu Maker",
+  "description": "Bilingual Arabic and English digital restaurant menu builder for restaurants in Egypt with live RTL/LTR preview, photo enhancement, themes, and QR code generator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

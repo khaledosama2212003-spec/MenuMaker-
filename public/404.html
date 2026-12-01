@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Menu Maker</title>
+    <script>
+      (function () {
+        var path = window.location.pathname;
+        var hash = window.location.hash || '';
+        var mMatch = path.match(/^(.*)\/m\/([a-zA-Z0-9_-]+)\/?$/);
+        if (mMatch) {
+          var base = mMatch[1] || '';
+          var code = mMatch[2];
+          window.location.replace(base + '/#/m/' + encodeURIComponent(code));
+          return;
+        }
+        var host = window.location.hostname || '';
+        if (host.slice(-10) === '.github.io') {
+          var segs = path.split('/').filter(Boolean);
+          var repoBase = segs.length > 0 ? '/' + segs[0] + '/' : '/';
+          window.location.replace(repoBase + hash);
+          return;
+        }
+        window.location.replace('/' + hash);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>
