@@ -1,21 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
+  Database,
+  Download,
   ExternalLink,
   Eye,
   Lock,
   MessageCircle,
+  Palette,
   Pencil,
   Plus,
   Power,
   QrCode,
   RotateCcw,
   Search,
+  Sliders,
   Sparkles,
   Trash2,
+  Upload,
   Wrench,
   X,
 } from 'lucide-react';
@@ -24,10 +30,17 @@ import {
   MenuData,
   MenuTemplate,
   RestaurantTypeId,
+  TemplateSettings,
   TrashedMenuItem,
 } from '../types/menu';
 import { getCopy } from '../utils/i18n';
 import { MENU_THEMES } from '../utils/themes';
+import {
+  COLOR_PALETTES_LIBRARY,
+  ColorPalettePreset,
+  buildDefaultTemplateSettings,
+  resolveTemplateSettingsForTemplate,
+} from '../utils/themeLibrary';
 import {
   READY_TEMPLATES,
   RESTAURANT_TYPES,
@@ -37,16 +50,26 @@ import {
   checkMenuLinkHealth,
   getSellerWhatsapp,
   getTrashDaysRemaining,
-  setOwnerPassword,
   setSellerWhatsapp,
 } from '../utils/shortLink';
+import {
+  AdminAuthStatus,
+  BackupReminderStatus,
+  apiDismissBackupReminder,
+  apiDownloadBackupSql,
+  apiGetAdminStatus,
+  apiGetBackupStatus,
+  apiRestoreBackupSql,
+} from '../utils/apiClient';
 import { LanguageSwitch } from './LanguageSwitch';
 import { CustomerMenuView } from './CustomerMenuView';
+import { TemplateCustomizerModal } from './TemplateCustomizerModal';
 
 interface ClientDashboardProps {
   clients: MenuData[];
   trashedMenus: TrashedMenuItem[];
   deleteSuccessMsg: string | null;
+  templateSettingsMap: Record<string, TemplateSettings>;
   lang: Language;
   onChangeLang: (lang: Language) => void;
   onOpenEditor: (clientId: string) => void;
@@ -63,15 +86,28 @@ interface ClientDashboardProps {
     repaired: boolean;
   };
   onOpenClientQr: (client: MenuData) => void;
+  onSaveTemplateSettings: (
+    templateId: string,
+    settings: TemplateSettings
+  ) => Promise<void> | void;
+  onApplyPaletteToClient: (
+    clientKey: string,
+    palette: ColorPalettePreset
+  ) => Promise<void> | void;
+  onBackupRestored: () => Promise<void> | void;
+  onUpdateOwnerPassword: (
+    password: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onLockOwner: () => void;
 }
 
-type DashboardTab = 'clients' | 'templates' | 'pricing';
+type DashboardTab = 'clients' | 'templates' | 'themes' | 'pricing';
 
 export function ClientDashboard({
   clients,
   trashedMenus,
   deleteSuccessMsg,
+  templateSettingsMap,
   lang,
   onChangeLang,
   onOpenEditor,
@@ -84,6 +120,10 @@ export function ClientDashboard({
   onPermanentDelete,
   onFixClientLink,
   onOpenClientQr,
+  onSaveTemplateSettings,
+  onApplyPaletteToClient,
+  onBackupRestored,
+  onUpdateOwnerPassword,
   onLockOwner,
 }: ClientDashboardProps) {
   const copy = getCopy(lang);
@@ -97,12 +137,56 @@ export function ClientDashboard({
 
   const [showTypePicker, setShowTypePicker] = useState(false);
   const [previewTemplate, setPreviewTemplate] = useState<MenuTemplate | null>(null);
+  const [customizingTemplate, setCustomizingTemplate] = useState<MenuTemplate | null>(
+    null
+  );
+  const [selectedPalette, setSelectedPalette] = useState<ColorPalettePreset>(
+    COLOR_PALETTES_LIBRARY[0]
+  );
+  const [paletteCategory, setPaletteCategory] = useState<string>('all');
+  const [paletteTargetClientKey, setPaletteTargetClientKey] = useState<string>(
+    clients[0]?.id || clients[0]?.shortCode || ''
+  );
+  const [paletteAppliedNotice, setPaletteAppliedNotice] = useState(false);
+
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [fixingNoticeId, setFixingNoticeId] = useState<string | null>(null);
 
   const [sellerWa, setSellerWa] = useState(getSellerWhatsapp);
   const [newOwnerPw, setNewOwnerPw] = useState('');
   const [pwSaved, setPwSaved] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
+
+  const [backupStatus, setBackupStatus] = useState<BackupReminderStatus | null>(null);
+  const [adminStatus, setAdminStatus] = useState<AdminAuthStatus | null>(null);
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [pendingRestoreFile, setPendingRestoreFile] = useState<{
+    filename: string;
+    sql: string;
+  } | null>(null);
+  const [backupBannerMsg, setBackupBannerMsg] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const restoreFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiGetBackupStatus().then((status) => {
+      if (active && status) setBackupStatus(status);
+    });
+    apiGetAdminStatus()
+      .then((st) => {
+        if (active) setAdminStatus(st);
+      })
+      .catch(() => {
+        // Ignore
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const filteredClients = clients.filter((c) => {
     const q = searchQuery.trim().toLowerCase();
@@ -156,13 +240,114 @@ export function ClientDashboard({
     setPendingDeleteIds(null);
   };
 
-  const handleSavePassword = (e: React.FormEvent) => {
+  const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newOwnerPw.trim()) return;
-    setOwnerPassword(newOwnerPw.trim());
+    const trimmed = newOwnerPw.trim();
+    if (!trimmed) return;
+    if (trimmed.length < 6) {
+      setPwError(copy.ownerPasswordMinLength);
+      return;
+    }
+    setPwError(null);
+    const result = await onUpdateOwnerPassword(trimmed);
+    if (!result.ok) {
+      setPwError(result.error || 'Failed to update password');
+      return;
+    }
     setNewOwnerPw('');
     setPwSaved(true);
     setTimeout(() => setPwSaved(false), 2000);
+  };
+
+  const handleDownloadBackup = async () => {
+    setDownloadingBackup(true);
+    setBackupBannerMsg(null);
+    try {
+      const { filename, sql } = await apiDownloadBackupSql();
+      const blob = new Blob([sql], { type: 'application/sql;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      setBackupBannerMsg({
+        type: 'success',
+        text: copy.backupDownloadedSuccess,
+      });
+      const updatedStatus = await apiGetBackupStatus();
+      if (updatedStatus) setBackupStatus(updatedStatus);
+      setTimeout(() => setBackupBannerMsg(null), 4000);
+    } catch (err: any) {
+      setBackupBannerMsg({
+        type: 'error',
+        text: err?.message || 'Backup download failed',
+      });
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
+
+  const handleSelectRestoreFile = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const sql = await file.text();
+      setBackupBannerMsg(null);
+      setPendingRestoreFile({ filename: file.name, sql });
+    } catch {
+      setBackupBannerMsg({
+        type: 'error',
+        text: 'Failed to read .sql file',
+      });
+    }
+  };
+
+  const handleConfirmRestoreBackup = async () => {
+    if (!pendingRestoreFile) return;
+    setRestoringBackup(true);
+    setBackupBannerMsg(null);
+    try {
+      await apiRestoreBackupSql(pendingRestoreFile.sql);
+      setPendingRestoreFile(null);
+      await onBackupRestored();
+      const updatedStatus = await apiGetBackupStatus();
+      if (updatedStatus) setBackupStatus(updatedStatus);
+      setBackupBannerMsg({
+        type: 'success',
+        text: copy.backupRestoredSuccess,
+      });
+      setTimeout(() => setBackupBannerMsg(null), 5000);
+    } catch (err: any) {
+      setBackupBannerMsg({
+        type: 'error',
+        text: err?.message || 'Backup restore failed',
+      });
+      setPendingRestoreFile(null);
+    } finally {
+      setRestoringBackup(false);
+    }
+  };
+
+  const handleDismissReminder = async () => {
+    const res = await apiDismissBackupReminder();
+    if (res.ok) {
+      setBackupStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              shouldRemind: false,
+              dismissedUntil: res.dismissedUntil || null,
+            }
+          : prev
+      );
+    }
   };
 
   const handleSellerWaChange = (val: string) => {
@@ -268,7 +453,7 @@ export function ClientDashboard({
           {copy.appName}
         </span>
 
-        <nav className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">
+        <nav className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 overflow-x-auto">
           <button
             type="button"
             onClick={() => setActiveTab('clients')}
@@ -290,6 +475,17 @@ export function ClientDashboard({
             }`}
           >
             {copy.navTemplates}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('themes')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'themes'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {copy.navThemeLibrary}
           </button>
           <button
             type="button"
@@ -322,6 +518,39 @@ export function ClientDashboard({
         {/* TAB 1: MULTI-CLIENT DASHBOARD + TRASH */}
         {activeTab === 'clients' && (
           <div className="space-y-6">
+            {/* 30-Day Red Notification Banner */}
+            {backupStatus?.shouldRemind && (
+              <div
+                role="alert"
+                className="rounded-2xl bg-red-600 text-white p-4 shadow-md border border-red-700 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <AlertTriangle className="w-5 h-5 shrink-0 text-white" />
+                  <p className="text-sm font-extrabold">
+                    {copy.backupReminderMessage}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleDownloadBackup}
+                    disabled={downloadingBackup}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-red-50 text-red-700 text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>{copy.downloadBackupBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDismissReminder}
+                    className="px-3.5 py-2 rounded-xl bg-red-800/80 hover:bg-red-900 text-white border border-red-400/40 text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    {copy.dismissFor7DaysBtn}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
@@ -358,6 +587,79 @@ export function ClientDashboard({
                 </button>
               </div>
             </div>
+
+            {/* Turso SQL Database Backup & Restore Bar */}
+            <div className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+                  <Database className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-extrabold text-slate-900">
+                    {copy.backupSectionTitle}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    {backupStatus?.lastBackupAt
+                      ? `${copy.lastBackupLabel} ${backupStatus.lastBackupAt.slice(0, 10)}`
+                      : copy.noBackupYetLabel}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <input
+                  ref={restoreFileInputRef}
+                  type="file"
+                  accept=".sql,text/sql,text/plain"
+                  onChange={handleSelectRestoreFile}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={handleDownloadBackup}
+                  disabled={downloadingBackup || restoringBackup}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>
+                    {downloadingBackup
+                      ? copy.downloadingBackup
+                      : copy.downloadBackupBtn}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => restoreFileInputRef.current?.click()}
+                  disabled={downloadingBackup || restoringBackup}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-900 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-4 h-4 shrink-0" />
+                  <span>
+                    {restoringBackup
+                      ? copy.restoringBackup
+                      : copy.restoreBackupBtn}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {backupBannerMsg && (
+              <div
+                className={`px-4 py-3 rounded-xl border text-sm font-extrabold flex items-center gap-2 ${
+                  backupBannerMsg.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-red-50 border-red-200 text-red-800'
+                }`}
+              >
+                {backupBannerMsg.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                )}
+                <span>{backupBannerMsg.text}</span>
+              </div>
+            )}
 
             {deleteSuccessMsg && (
               <div className="px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-sm font-extrabold text-emerald-800 flex items-center gap-2">
@@ -717,26 +1019,42 @@ export function ClientDashboard({
             >
               <div className="flex items-center gap-2.5">
                 <Lock className="w-4 h-4 text-slate-600 shrink-0" />
-                <span className="text-xs sm:text-sm font-bold text-slate-800">
-                  {copy.changePasswordLabel}
+                <div>
+                  <span className="text-xs sm:text-sm font-bold text-slate-800">
+                    {copy.changePasswordLabel}
+                  </span>
+                  {pwError && (
+                    <p className="text-xs font-bold text-red-600 mt-0.5">
+                      {pwError}
+                    </p>
+                  )}
+                </div>
+              </div>
+              {adminStatus?.envPasswordSet ? (
+                <span className="text-xs font-semibold text-slate-500">
+                  {copy.ownerPasswordEnvManaged}
                 </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="password"
-                  dir="ltr"
-                  value={newOwnerPw}
-                  onChange={(e) => setNewOwnerPw(e.target.value)}
-                  placeholder={copy.ownerPasswordPlaceholder}
-                  className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
-                />
-                <button
-                  type="submit"
-                  className="h-9 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  {pwSaved ? copy.passwordSaved : copy.savePasswordBtn}
-                </button>
-              </div>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    dir="ltr"
+                    value={newOwnerPw}
+                    onChange={(e) => {
+                      setNewOwnerPw(e.target.value);
+                      if (pwError) setPwError(null);
+                    }}
+                    placeholder={copy.ownerPasswordPlaceholder}
+                    className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                  <button
+                    type="submit"
+                    className="h-9 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    {pwSaved ? copy.passwordSaved : copy.savePasswordBtn}
+                  </button>
+                </div>
+              )}
             </form>
           </div>
         )}
@@ -825,23 +1143,32 @@ export function ClientDashboard({
                             </div>
                           </div>
 
-                          <div className="p-4 pt-0 grid grid-cols-2 gap-2">
+                          <div className="p-4 pt-0 grid grid-cols-3 gap-1.5">
                             <button
                               type="button"
                               onClick={() => setPreviewTemplate(tpl)}
-                              className="py-2.5 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              className="py-2 px-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-800 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                             >
                               <Eye className="w-3.5 h-3.5 shrink-0" />
-                              <span>{copy.previewTemplateBtn}</span>
+                              <span className="truncate">{copy.previewTemplateBtn}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setCustomizingTemplate(tpl)}
+                              className="py-2 px-2 rounded-xl border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-900 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Sliders className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">{copy.customizeTemplateBtn}</span>
                             </button>
 
                             <button
                               type="button"
                               onClick={() => onCreateFromTemplate(tpl)}
-                              className="py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              className="py-2 px-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                             >
                               <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                              <span>{copy.useTemplateBtn}</span>
+                              <span className="truncate">{copy.useTemplateBtn}</span>
                             </button>
                           </div>
                         </div>
@@ -851,6 +1178,177 @@ export function ClientDashboard({
                 </section>
               );
             })}
+          </div>
+        )}
+
+        {/* TAB 2B: GLOBAL THEME LIBRARY (32+ PALETTES + LIVE PREVIEW) */}
+        {activeTab === 'themes' && (
+          <div className="space-y-6">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+              <div>
+                <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 flex items-center gap-2.5">
+                  <Palette className="w-7 h-7 text-slate-900" />
+                  <span>{copy.themeLibraryTitle}</span>
+                </h1>
+                <p className="mt-1 text-sm text-slate-600">{copy.themeLibrarySubtitle}</p>
+              </div>
+
+              {clients.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-xl border border-slate-200">
+                  <span className="text-xs font-bold text-slate-600 px-1">
+                    {copy.selectTargetMenuLabel}
+                  </span>
+                  <select
+                    value={paletteTargetClientKey || (clients[0].id || clients[0].shortCode || '')}
+                    onChange={(e) => setPaletteTargetClientKey(e.target.value)}
+                    className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold"
+                  >
+                    {clients.map((c) => {
+                      const key = c.id || c.shortCode || '';
+                      return (
+                        <option key={key} value={key}>
+                          {isRtl
+                            ? c.restaurantNameAr || c.restaurantNameEn
+                            : c.restaurantNameEn || c.restaurantNameAr}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const targetKey =
+                        paletteTargetClientKey ||
+                        clients[0].id ||
+                        clients[0].shortCode ||
+                        '';
+                      if (!targetKey) return;
+                      await onApplyPaletteToClient(targetKey, selectedPalette);
+                      setPaletteAppliedNotice(true);
+                      setTimeout(() => setPaletteAppliedNotice(false), 2500);
+                    }}
+                    className="h-9 px-4 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                  >
+                    {paletteAppliedNotice ? copy.menuSavedSuccess : copy.applyToCurrentMenuBtn}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-6 space-y-4">
+                <div className="flex flex-wrap gap-1.5">
+                  {(['all', 'luxury', 'grill', 'cafe', 'fresh', 'vibrant', 'minimal'] as const).map(
+                    (cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setPaletteCategory(cat)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold capitalize cursor-pointer ${
+                          paletteCategory === cat
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    )
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[680px] overflow-y-auto custom-scrollbar pe-1">
+                  {COLOR_PALETTES_LIBRARY.filter(
+                    (p) => paletteCategory === 'all' || p.category === paletteCategory
+                  ).map((pal) => {
+                    const isSelected = selectedPalette.id === pal.id;
+                    return (
+                      <button
+                        key={pal.id}
+                        type="button"
+                        onClick={() => setSelectedPalette(pal)}
+                        className={`p-3 rounded-xl border text-start transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                          isSelected
+                            ? 'border-slate-900 bg-slate-900 text-white shadow-md'
+                            : 'border-slate-200 bg-white hover:border-slate-400 text-slate-900'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold truncate">
+                            {isRtl ? pal.nameAr : pal.nameEn}
+                          </div>
+                          <div
+                            className={`text-[10px] capitalize ${
+                              isSelected ? 'text-slate-300' : 'text-slate-500'
+                            }`}
+                          >
+                            {pal.category}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span
+                            className="w-5 h-5 rounded-md border border-black/15"
+                            style={{ backgroundColor: pal.background }}
+                          />
+                          <span
+                            className="w-5 h-5 rounded-md border border-black/15"
+                            style={{ backgroundColor: pal.primary }}
+                          />
+                          <span
+                            className="w-5 h-5 rounded-md border border-black/15"
+                            style={{ backgroundColor: pal.button }}
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 rounded-2xl overflow-hidden border border-slate-300 shadow-lg bg-white max-h-[730px] overflow-y-auto custom-scrollbar">
+                {(() => {
+                  const targetMenu =
+                    clients.find(
+                      (c) => (c.id || c.shortCode) === paletteTargetClientKey
+                    ) || clients[0];
+                  if (!targetMenu) return null;
+                  const baseSettings =
+                    targetMenu.templateSettings ||
+                    buildDefaultTemplateSettings(
+                      targetMenu.templateId || 'palette-preview',
+                      targetMenu.theme
+                    );
+                  const previewSettings: TemplateSettings = {
+                    ...baseSettings,
+                    colors: {
+                      primary: selectedPalette.primary,
+                      secondary: selectedPalette.secondary,
+                      background: selectedPalette.background,
+                      text: selectedPalette.text,
+                      button: selectedPalette.button,
+                      paletteId: selectedPalette.id,
+                    },
+                    backgrounds: {
+                      ...baseSettings.backgrounds,
+                      menuBackgroundColor: selectedPalette.background,
+                    },
+                  };
+                  return (
+                    <CustomerMenuView
+                      menu={{
+                        ...targetMenu,
+                        menuBgColor: selectedPalette.background,
+                        templateSettings: previewSettings,
+                      }}
+                      lang={lang}
+                      onChangeLang={onChangeLang}
+                      shortCode={`palette-live-${selectedPalette.id}`}
+                      customSettingsOverride={previewSettings}
+                    />
+                  );
+                })()}
+              </div>
+            </div>
           </div>
         )}
 
@@ -979,6 +1477,53 @@ export function ClientDashboard({
         </div>
       )}
 
+      {/* Restore SQL Backup Confirmation Popup */}
+      {pendingRestoreFile && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs"
+          onClick={() => !restoringBackup && setPendingRestoreFile(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div className="space-y-1.5">
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                  {copy.restoreConfirmTitle}
+                </h2>
+                <p
+                  dir="ltr"
+                  className="inline-block px-2.5 py-1 rounded-lg bg-slate-100 text-xs font-mono text-slate-700"
+                >
+                  {pendingRestoreFile.filename}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={restoringBackup}
+                onClick={() => setPendingRestoreFile(null)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                {copy.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={restoringBackup}
+                onClick={handleConfirmRestoreBackup}
+                className="px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+              >
+                {restoringBackup ? copy.restoringBackup : copy.restoreConfirmBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal: Restaurant Type Selector (12 Types) for New Client */}
       {showTypePicker && (
         <div
@@ -1095,10 +1640,46 @@ export function ClientDashboard({
                 lang={lang}
                 onChangeLang={onChangeLang}
                 shortCode={`preview-${previewTemplate.id}`}
+                customSettingsOverride={resolveTemplateSettingsForTemplate(
+                  previewTemplate,
+                  templateSettingsMap
+                )}
               />
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal: Independent Per-Template Identity Customizer */}
+      {customizingTemplate && (
+        <TemplateCustomizerModal
+          isOpen={!!customizingTemplate}
+          onClose={() => setCustomizingTemplate(null)}
+          title={
+            isRtl ? customizingTemplate.nameAr : customizingTemplate.nameEn
+          }
+          previewMenu={{
+            restaurantNameAr: customizingTemplate.nameAr,
+            restaurantNameEn: customizingTemplate.nameEn,
+            phone: '01012345678',
+            whatsappPhone: '01012345678',
+            logo: '',
+            theme: customizingTemplate.theme,
+            menuLanguageMode: 'both',
+            allowCustomerColorChoice: false,
+            showQrCode: false,
+            categories: customizingTemplate.categories,
+          }}
+          initialSettings={resolveTemplateSettingsForTemplate(
+            customizingTemplate,
+            templateSettingsMap
+          )}
+          lang={lang}
+          onChangeLang={onChangeLang}
+          onSave={async (nextSettings) => {
+            await onSaveTemplateSettings(customizingTemplate.id, nextSettings);
+          }}
+        />
       )}
     </div>
   );

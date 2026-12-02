@@ -5,8 +5,6 @@ const CLIENTS_LIST_KEY = 'menu_maker_clients_v1';
 const TRASH_LIST_KEY = 'menu_maker_trash_v1';
 const DELETED_CODES_KEY = 'menu_maker_deleted_codes_v1';
 const AUTOSAVE_DRAFT_PREFIX = 'menu_maker_autosave_';
-const OWNER_AUTH_PASSWORD_KEY = 'menu_maker_owner_pw_v1';
-const OWNER_SESSION_KEY = 'menu_maker_owner_unlocked_v1';
 const CUSTOMER_THEME_PREFIX = 'menu_customer_theme_';
 const SELLER_WHATSAPP_KEY = 'menu_maker_seller_wa_v1';
 
@@ -24,7 +22,6 @@ const FORBIDDEN_HOST_PATTERNS = [
 ];
 
 export const DEFAULT_SHORT_DOMAIN = 'your-menu.com';
-export const DEFAULT_OWNER_PASSWORD = 'admin';
 
 export function generateShortCode(seed?: string): string {
   const slug = (seed || 'menu')
@@ -439,45 +436,6 @@ export function loadCustomerTheme(shortCode: string): ThemeId | null {
     return (saved as ThemeId) || null;
   } catch {
     return null;
-  }
-}
-
-// Owner Password Management
-export function getOwnerPassword(): string {
-  try {
-    return localStorage.getItem(OWNER_AUTH_PASSWORD_KEY) || DEFAULT_OWNER_PASSWORD;
-  } catch {
-    return DEFAULT_OWNER_PASSWORD;
-  }
-}
-
-export function setOwnerPassword(newPassword: string): void {
-  try {
-    if (newPassword.trim()) {
-      localStorage.setItem(OWNER_AUTH_PASSWORD_KEY, newPassword.trim());
-    }
-  } catch {
-    // Ignore
-  }
-}
-
-export function isOwnerSessionUnlocked(): boolean {
-  try {
-    return sessionStorage.getItem(OWNER_SESSION_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
-
-export function setOwnerSessionUnlocked(unlocked: boolean): void {
-  try {
-    if (unlocked) {
-      sessionStorage.setItem(OWNER_SESSION_KEY, 'true');
-    } else {
-      sessionStorage.removeItem(OWNER_SESSION_KEY);
-    }
-  } catch {
-    // Ignore
   }
 }
 

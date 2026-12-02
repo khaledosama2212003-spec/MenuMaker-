@@ -18,11 +18,16 @@ import {
   Loader2,
   MapPin,
   MessageCircle,
+  Palette,
+  Phone,
   Plus,
   Printer,
   QrCode,
+  Share2,
+  Sliders,
   Sparkles,
   Star,
+  Tag,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -35,6 +40,7 @@ import {
   MenuItem,
   MenuLanguageMode,
   RestaurantTypeId,
+  SocialLinksConfig,
   ThemeId,
 } from '../types/menu';
 import { getCopy } from '../utils/i18n';
@@ -44,6 +50,11 @@ import {
   fixLogoImage,
   fixProductImage,
 } from '../utils/imageEnhancer';
+import {
+  deleteImageFromCloudinaryAndDb,
+  optimizeCloudinaryUrl,
+  uploadToCloudinary,
+} from '../utils/cloudinary';
 import { RESTAURANT_TYPES, getPresetByType } from '../utils/restaurantPresets';
 import {
   downloadQrForPrinting,
@@ -75,6 +86,7 @@ interface ControlPanelProps {
   };
   onBackToDashboard: () => void;
   onOpenDesignImages: () => void;
+  onOpenDesignCustomizer: () => void;
   onGenerateQr: () => void;
 }
 
@@ -106,6 +118,7 @@ export function ControlPanel({
   onVerifyAndRepairLink,
   onBackToDashboard,
   onOpenDesignImages,
+  onOpenDesignCustomizer,
   onGenerateQr,
 }: ControlPanelProps) {
   const copy = getCopy(lang);
@@ -121,6 +134,7 @@ export function ControlPanel({
   const [openCatId, setOpenCatId] = useState<string>(menu.categories[0]?.id || '');
   const [enhancingItemIds, setEnhancingItemIds] = useState<Record<string, boolean>>({});
   const [enhancingLogo, setEnhancingLogo] = useState(false);
+  const [uploadingBg, setUploadingBg] = useState<'brand' | 'menu' | null>(null);
   const [copiedShortLink, setCopiedShortLink] = useState(false);
   const [linkBrokenFixing, setLinkBrokenFixing] = useState(false);
   const [linkTestedOk, setLinkTestedOk] = useState(false);
@@ -195,17 +209,112 @@ export function ControlPanel({
     try {
       const keepOriginal = menu.keepOriginalLogo !== false;
       const res = await fixLogoImage(file, keepOriginal);
-      if (res.fixedDataUrl) {
+      const sourceToUpload = res.fixedDataUrl || file;
+      const prevPublicId = menu.logoPublicId;
+      try {
+        const cloud = await uploadToCloudinary(sourceToUpload, 'avatars', `logo-${Date.now()}.jpg`);
+        if (prevPublicId && prevPublicId !== cloud.public_id) {
+          void deleteImageFromCloudinaryAndDb(prevPublicId);
+        }
         onChangeMenu((prev) => ({
           ...prev,
-          logo: res.fixedDataUrl,
-          originalLogo: res.originalPreviewUrl,
+          logo: cloud.secure_url,
+          logoPublicId: cloud.public_id,
+          originalLogo: undefined,
         }));
+      } catch {
+        if (res.fixedDataUrl) {
+          onChangeMenu((prev) => ({
+            ...prev,
+            logo: res.fixedDataUrl,
+            originalLogo: res.originalPreviewUrl,
+          }));
+        }
       }
     } finally {
       setEnhancingLogo(false);
       e.target.value = '';
     }
+  };
+
+  const handleDeleteLogo = async () => {
+    const publicId = menu.logoPublicId;
+    onChangeMenu((prev) => ({
+      ...prev,
+      logo: '',
+      logoPublicId: undefined,
+      originalLogo: undefined,
+    }));
+    if (publicId) {
+      await deleteImageFromCloudinaryAndDb(publicId);
+    }
+  };
+
+  const handleUploadBrandOrMenuBg = async (
+    target: 'brand' | 'menu',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingBg(target);
+    try {
+      const cloud = await uploadToCloudinary(file, 'uploads');
+      const prevPublicId =
+        target === 'brand' ? menu.brandBgImagePublicId : menu.menuBgImagePublicId;
+      if (prevPublicId && prevPublicId !== cloud.public_id) {
+        void deleteImageFromCloudinaryAndDb(prevPublicId);
+      }
+      onChangeMenu((prev) =>
+        target === 'brand'
+          ? {
+              ...prev,
+              brandBgImage: cloud.secure_url,
+              brandBgImagePublicId: cloud.public_id,
+            }
+          : {
+              ...prev,
+              menuBgImage: cloud.secure_url,
+              menuBgImagePublicId: cloud.public_id,
+              menuBgMode: 'custom',
+            }
+      );
+    } finally {
+      setUploadingBg(null);
+      e.target.value = '';
+    }
+  };
+
+  const handleDeleteBrandOrMenuBg = async (target: 'brand' | 'menu') => {
+    const publicId =
+      target === 'brand' ? menu.brandBgImagePublicId : menu.menuBgImagePublicId;
+    onChangeMenu((prev) =>
+      target === 'brand'
+        ? { ...prev, brandBgImage: '', brandBgImagePublicId: undefined }
+        : {
+            ...prev,
+            menuBgImage: '',
+            menuBgImagePublicId: undefined,
+            menuBgMode: prev.menuBgMode === 'custom' ? 'solid' : prev.menuBgMode,
+          }
+    );
+    if (publicId) {
+      await deleteImageFromCloudinaryAndDb(publicId);
+    }
+  };
+
+  const updateSocialLinks = (patch: Partial<SocialLinksConfig>) => {
+    onChangeMenu((prev) => ({
+      ...prev,
+      socialLinks: {
+        showPhone: true,
+        showWhatsapp: true,
+        showInstagram: true,
+        showTiktok: true,
+        showFacebook: true,
+        ...(prev.socialLinks || {}),
+        ...patch,
+      },
+    }));
   };
 
   const handleTypeChange = (typeId: RestaurantTypeId) => {
@@ -224,10 +333,10 @@ export function ControlPanel({
     }
   };
 
-  // Branches handlers (up to 10 optional branches)
+  // Branches handlers (up to 20 branches with Google Maps & Reviews)
   const branches = menu.branches || [];
   const handleAddBranch = () => {
-    if (branches.length >= 10) return;
+    if (branches.length >= 20) return;
     const id = `branch-${Date.now()}`;
     const newBranch: MenuBranch = {
       id,
@@ -238,6 +347,9 @@ export function ControlPanel({
       phone: '',
       whatsapp: '',
       workingHours: '',
+      googleMapsUrl: '',
+      googleMapsEmbedUrl: '',
+      googleReviewsUrl: '',
     };
     onChangeMenu((prev) => ({
       ...prev,
@@ -364,17 +476,57 @@ export function ControlPanel({
     setEnhancingItemIds((prev) => ({ ...prev, [itemId]: true }));
     try {
       const result = await fixProductImage(file);
-      if (result.fixedDataUrl) {
+      const currentItem = menu.categories
+        .find((c) => c.id === catId)
+        ?.items.find((it) => it.id === itemId);
+      const prevPublicId = currentItem?.imagePublicId;
+
+      try {
+        const cloud = await uploadToCloudinary(
+          result.fixedDataUrl || file,
+          'products',
+          `dish-${itemId}.jpg`
+        );
+        if (prevPublicId && prevPublicId !== cloud.public_id) {
+          void deleteImageFromCloudinaryAndDb(prevPublicId);
+        }
         handleUpdateItem(catId, itemId, {
-          image: result.fixedDataUrl,
-          originalImage: result.originalPreviewUrl,
+          image: cloud.secure_url,
+          imagePublicId: cloud.public_id,
+          originalImage: undefined,
           imageSizeKb: result.sizeKb,
           isEnhanced: true,
         });
+      } catch {
+        if (result.fixedDataUrl) {
+          handleUpdateItem(catId, itemId, {
+            image: result.fixedDataUrl,
+            originalImage: result.originalPreviewUrl,
+            imageSizeKb: result.sizeKb,
+            isEnhanced: true,
+          });
+        }
       }
     } finally {
       setEnhancingItemIds((prev) => ({ ...prev, [itemId]: false }));
       e.target.value = '';
+    }
+  };
+
+  const handleDeleteItemPhoto = async (
+    catId: string,
+    itemId: string,
+    publicId?: string
+  ) => {
+    handleUpdateItem(catId, itemId, {
+      image: '',
+      imagePublicId: undefined,
+      originalImage: undefined,
+      imageSizeKb: undefined,
+      isEnhanced: false,
+    });
+    if (publicId) {
+      await deleteImageFromCloudinaryAndDb(publicId);
     }
   };
 
@@ -393,6 +545,7 @@ export function ControlPanel({
             {
               slot: slotNum,
               image: patch.image || '',
+              publicId: patch.publicId,
               caption: patch.caption || '',
               sizeKb: patch.sizeKb,
             },
@@ -401,11 +554,15 @@ export function ControlPanel({
     });
   };
 
-  const deleteGallerySlot = (slotNum: number) => {
+  const deleteGallerySlot = async (slotNum: number) => {
+    const existing = getGallerySlot(slotNum);
     onChangeMenu((prev) => ({
       ...prev,
       galleryPhotos: (prev.galleryPhotos || []).filter((p) => p.slot !== slotNum),
     }));
+    if (existing?.publicId) {
+      await deleteImageFromCloudinaryAndDb(existing.publicId);
+    }
   };
 
   const handleGalleryUpload = async (
@@ -417,8 +574,25 @@ export function ControlPanel({
     setUploadingSlot(slotNum);
     try {
       const res = await fixGalleryPhoto(file);
-      if (res.dataUrl) {
-        upsertGallerySlot(slotNum, { image: res.dataUrl, sizeKb: res.sizeKb });
+      const prevPublicId = getGallerySlot(slotNum)?.publicId;
+      try {
+        const cloud = await uploadToCloudinary(
+          res.dataUrl || file,
+          'uploads',
+          `gallery-${slotNum}.jpg`
+        );
+        if (prevPublicId && prevPublicId !== cloud.public_id) {
+          void deleteImageFromCloudinaryAndDb(prevPublicId);
+        }
+        upsertGallerySlot(slotNum, {
+          image: cloud.secure_url,
+          publicId: cloud.public_id,
+          sizeKb: res.sizeKb,
+        });
+      } catch {
+        if (res.dataUrl) {
+          upsertGallerySlot(slotNum, { image: res.dataUrl, sizeKb: res.sizeKb });
+        }
       }
     } finally {
       setUploadingSlot(null);
@@ -650,13 +824,13 @@ export function ControlPanel({
               </button>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
               <label className="flex-1 flex items-center gap-2.5 h-11 px-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer transition-colors">
                 {enhancingLogo ? (
                   <Loader2 className="w-4 h-4 animate-spin text-slate-500 shrink-0" />
                 ) : menu.logo ? (
                   <img
-                    src={menu.logo}
+                    src={optimizeCloudinaryUrl(menu.logo, 160)}
                     alt="Logo"
                     referrerPolicy="no-referrer"
                     className="w-7 h-7 rounded-md object-contain border border-slate-200 shrink-0"
@@ -665,7 +839,11 @@ export function ControlPanel({
                   <Upload className="w-4 h-4 text-slate-500 shrink-0" />
                 )}
                 <span className="truncate">
-                  {menu.logo ? copy.changeLogo : copy.uploadLogo}
+                  {enhancingLogo
+                    ? copy.uploadingCloudinary
+                    : menu.logo
+                    ? copy.changeLogo
+                    : copy.uploadLogo}
                 </span>
                 <input
                   type="file"
@@ -676,11 +854,21 @@ export function ControlPanel({
               </label>
 
               {menu.logo && (
-                <span className="text-[11px] font-bold text-emerald-700 shrink-0">
-                  ✓ {copy.logoFixedBadge}
-                </span>
+                <button
+                  type="button"
+                  onClick={handleDeleteLogo}
+                  title={copy.deleteUploadedImageBtn}
+                  className="h-11 px-2.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
               )}
             </div>
+            {menu.logo && (
+              <span className="inline-block text-[11px] font-bold text-emerald-700">
+                ✓ {menu.logoPublicId ? copy.cloudinarySavedBadge : copy.logoFixedBadge}
+              </span>
+            )}
           </div>
         </section>
 
@@ -966,7 +1154,205 @@ export function ControlPanel({
 
         <hr className="border-slate-100" />
 
-        {/* FEATURE 3: 10 Optional Branches Section */}
+        {/* Social & Contact Links Section */}
+        <section className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+          <div className="flex items-center gap-2">
+            <Share2 className="w-4 h-4 text-slate-900 shrink-0" />
+            <h2 className="text-sm font-extrabold text-slate-900">
+              {copy.socialHeading}
+            </h2>
+          </div>
+
+          <div className="space-y-2.5">
+            {/* Phone Toggle Row */}
+            <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                  <Phone className="w-3.5 h-3.5 text-slate-600" />
+                  <span>{copy.socialPhoneLabel}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSocialLinks({
+                      showPhone: !(menu.socialLinks?.showPhone ?? true),
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer ${
+                    (menu.socialLinks?.showPhone ?? true)
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-slate-100 border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {copy.showIconToggle}: {(menu.socialLinks?.showPhone ?? true) ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <input
+                type="tel"
+                dir="ltr"
+                value={menu.socialLinks?.phone ?? menu.phone ?? ''}
+                onChange={(e) =>
+                  updateSocialLinks({ phone: e.target.value })
+                }
+                placeholder={menu.phone || '01012345678'}
+                className="w-full h-8 px-2.5 rounded-lg border border-slate-200 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+            </div>
+
+            {/* WhatsApp Number & Direct Link */}
+            <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>{copy.socialWhatsappNumLabel}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSocialLinks({
+                      showWhatsapp: !(menu.socialLinks?.showWhatsapp ?? true),
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer ${
+                    (menu.socialLinks?.showWhatsapp ?? true)
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-slate-100 border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {copy.showIconToggle}: {(menu.socialLinks?.showWhatsapp ?? true) ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={menu.socialLinks?.whatsappNumber ?? menu.whatsappPhone ?? ''}
+                  onChange={(e) =>
+                    updateSocialLinks({ whatsappNumber: e.target.value })
+                  }
+                  placeholder={menu.whatsappPhone || '01012345678'}
+                  className="w-full h-8 px-2.5 rounded-lg border border-slate-200 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={menu.socialLinks?.whatsappLink ?? ''}
+                  onChange={(e) =>
+                    updateSocialLinks({ whatsappLink: e.target.value })
+                  }
+                  placeholder="https://wa.me/2010..."
+                  className="w-full h-8 px-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              </div>
+            </div>
+
+            {/* Instagram */}
+            <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800">
+                  {copy.socialInstagramLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSocialLinks({
+                      showInstagram: !(menu.socialLinks?.showInstagram ?? true),
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer ${
+                    (menu.socialLinks?.showInstagram ?? true)
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-slate-100 border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {copy.showIconToggle}: {(menu.socialLinks?.showInstagram ?? true) ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <input
+                type="url"
+                dir="ltr"
+                value={menu.socialLinks?.instagramLink ?? ''}
+                onChange={(e) =>
+                  updateSocialLinks({ instagramLink: e.target.value })
+                }
+                placeholder="https://instagram.com/your_restaurant"
+                className="w-full h-8 px-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+            </div>
+
+            {/* TikTok */}
+            <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800">
+                  {copy.socialTiktokLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSocialLinks({
+                      showTiktok: !(menu.socialLinks?.showTiktok ?? true),
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer ${
+                    (menu.socialLinks?.showTiktok ?? true)
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-slate-100 border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {copy.showIconToggle}: {(menu.socialLinks?.showTiktok ?? true) ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <input
+                type="url"
+                dir="ltr"
+                value={menu.socialLinks?.tiktokLink ?? ''}
+                onChange={(e) =>
+                  updateSocialLinks({ tiktokLink: e.target.value })
+                }
+                placeholder="https://tiktok.com/@your_restaurant"
+                className="w-full h-8 px-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+            </div>
+
+            {/* Facebook */}
+            <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800">
+                  {copy.socialFacebookLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSocialLinks({
+                      showFacebook: !(menu.socialLinks?.showFacebook ?? true),
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer ${
+                    (menu.socialLinks?.showFacebook ?? true)
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-slate-100 border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {copy.showIconToggle}: {(menu.socialLinks?.showFacebook ?? true) ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <input
+                type="url"
+                dir="ltr"
+                value={menu.socialLinks?.facebookLink ?? ''}
+                onChange={(e) =>
+                  updateSocialLinks({ facebookLink: e.target.value })
+                }
+                placeholder="https://facebook.com/your_restaurant"
+                className="w-full h-8 px-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+            </div>
+          </div>
+        </section>
+
+        <hr className="border-slate-100" />
+
+        {/* FEATURE 3: Up to 20 Branches + Google Maps + Google Reviews */}
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
@@ -975,9 +1361,9 @@ export function ControlPanel({
             </h2>
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold text-slate-400 tabular-nums">
-                {branches.length} / 10
+                {branches.length} / 20
               </span>
-              {branches.length < 10 && (
+              {branches.length < 20 && (
                 <button
                   type="button"
                   onClick={handleAddBranch}
@@ -1155,6 +1541,60 @@ export function ControlPanel({
                             className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
                           />
                         </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            {copy.branchMapsUrlLabel}
+                          </label>
+                          <input
+                            type="url"
+                            dir="ltr"
+                            value={branch.googleMapsUrl || ''}
+                            onChange={(e) =>
+                              handleUpdateBranch(branch.id, {
+                                googleMapsUrl: e.target.value,
+                              })
+                            }
+                            placeholder={copy.branchMapsUrlPlaceholder}
+                            className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            {copy.branchMapsEmbedLabel}
+                          </label>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={branch.googleMapsEmbedUrl || ''}
+                            onChange={(e) =>
+                              handleUpdateBranch(branch.id, {
+                                googleMapsEmbedUrl: e.target.value,
+                              })
+                            }
+                            placeholder={copy.branchMapsEmbedPlaceholder}
+                            className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            {copy.branchReviewsUrlLabel}
+                          </label>
+                          <input
+                            type="url"
+                            dir="ltr"
+                            value={branch.googleReviewsUrl || ''}
+                            onChange={(e) =>
+                              handleUpdateBranch(branch.id, {
+                                googleReviewsUrl: e.target.value,
+                              })
+                            }
+                            placeholder={copy.branchReviewsUrlPlaceholder}
+                            className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
+                          />
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1162,6 +1602,167 @@ export function ControlPanel({
               })}
             </div>
           )}
+        </section>
+
+        <hr className="border-slate-100" />
+
+        {/* Brand & Menu Backgrounds Section */}
+        <section className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+          <div className="flex items-center gap-2">
+            <Palette className="w-4 h-4 text-slate-900 shrink-0" />
+            <h2 className="text-sm font-extrabold text-slate-900">
+              {copy.brandBgHeading}
+            </h2>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-slate-700">
+              {copy.brandBgImageLabel}
+            </label>
+            <div className="flex items-center gap-2">
+              <label className="flex-1 flex items-center gap-2 h-10 px-3 rounded-xl border border-dashed border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
+                {uploadingBg === 'brand' ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-slate-500 shrink-0" />
+                ) : menu.brandBgImage ? (
+                  <img
+                    src={optimizeCloudinaryUrl(menu.brandBgImage, 160)}
+                    alt="Brand BG"
+                    className="w-7 h-7 rounded-md object-cover border border-slate-200 shrink-0"
+                  />
+                ) : (
+                  <Upload className="w-4 h-4 text-slate-500 shrink-0" />
+                )}
+                <span className="truncate">
+                  {uploadingBg === 'brand'
+                    ? copy.uploadingCloudinary
+                    : copy.uploadBrandBgBtn}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => handleUploadBrandOrMenuBg('brand', e)}
+                  className="hidden"
+                />
+              </label>
+              {menu.brandBgImage && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteBrandOrMenuBg('brand')}
+                  title={copy.deleteUploadedImageBtn}
+                  className="h-10 px-2.5 rounded-xl border border-red-200 bg-red-50 text-red-600 hover:bg-red-100 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-slate-700">
+              {copy.menuBgModeLabel}
+            </label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'solid', label: copy.menuBgModeSolid },
+                  { id: 'brand', label: copy.menuBgModeBrand },
+                  { id: 'custom', label: copy.menuBgModeCustom },
+                ] as const
+              ).map((m) => {
+                const selected = (menu.menuBgMode || 'solid') === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() =>
+                      onChangeMenu((prev) => ({ ...prev, menuBgMode: m.id }))
+                    }
+                    className={`px-2 py-2 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                      selected
+                        ? 'bg-slate-900 border-slate-900 text-white'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {(menu.menuBgMode || 'solid') === 'custom' && (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                {copy.menuBgImageLabel}
+              </label>
+              <div className="flex items-center gap-2">
+                <label className="flex-1 flex items-center gap-2 h-10 px-3 rounded-xl border border-dashed border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
+                  {uploadingBg === 'menu' ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-slate-500 shrink-0" />
+                  ) : menu.menuBgImage ? (
+                    <img
+                      src={optimizeCloudinaryUrl(menu.menuBgImage, 160)}
+                      alt="Menu BG"
+                      className="w-7 h-7 rounded-md object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <Upload className="w-4 h-4 text-slate-500 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {uploadingBg === 'menu'
+                      ? copy.uploadingCloudinary
+                      : copy.galleryUploadBtn}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => handleUploadBrandOrMenuBg('menu', e)}
+                    className="hidden"
+                  />
+                </label>
+                {menu.menuBgImage && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteBrandOrMenuBg('menu')}
+                    title={copy.deleteUploadedImageBtn}
+                    className="h-10 px-2.5 rounded-xl border border-red-200 bg-red-50 text-red-600 hover:bg-red-100 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <label className="text-xs font-semibold text-slate-700">
+              {copy.menuBgColorLabel}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="color"
+                value={menu.menuBgColor || '#F8FAFC'}
+                onChange={(e) =>
+                  onChangeMenu((prev) => ({
+                    ...prev,
+                    menuBgColor: e.target.value,
+                  }))
+                }
+                className="w-9 h-8 rounded-md border border-slate-300 cursor-pointer bg-white p-0.5"
+              />
+              {menu.menuBgColor && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeMenu((prev) => ({ ...prev, menuBgColor: '' }))
+                  }
+                  className="text-[11px] font-bold text-slate-500 hover:text-slate-900 underline cursor-pointer"
+                >
+                  {copy.cancel}
+                </button>
+              )}
+            </div>
+          </div>
         </section>
 
         <hr className="border-slate-100" />
@@ -1339,6 +1940,15 @@ export function ControlPanel({
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenDesignCustomizer}
+            className="w-full py-2.5 px-3 rounded-xl border border-slate-900 bg-slate-900/5 hover:bg-slate-900 hover:text-white text-slate-900 text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <Sliders className="w-3.5 h-3.5 shrink-0" />
+            <span>{copy.customizeDesignBtn}</span>
+          </button>
         </section>
 
         <hr className="border-slate-100" />
@@ -1509,7 +2119,7 @@ export function ControlPanel({
                                     <Loader2 className="w-5 h-5 animate-spin text-slate-500" />
                                   ) : item.image ? (
                                     <img
-                                      src={item.image}
+                                      src={optimizeCloudinaryUrl(item.image, 160)}
                                       alt={
                                         effectiveMenuLang === 'ar'
                                           ? item.nameAr
@@ -1533,23 +2143,42 @@ export function ControlPanel({
 
                                 <div className="flex-1 min-w-0 space-y-1.5">
                                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                                    <label className="text-xs font-semibold text-slate-700 hover:text-slate-900 underline underline-offset-2 cursor-pointer truncate">
-                                      {isEnhancing
-                                        ? copy.enhancingPhoto
-                                        : item.image
-                                        ? copy.changePhoto
-                                        : copy.uploadPhoto}
-                                      <input
-                                        type="file"
-                                        accept="image/*"
-                                        onChange={(e) =>
-                                          handleItemPhotoUpload(cat.id, item.id, e)
-                                        }
-                                        className="hidden"
-                                      />
-                                    </label>
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <label className="text-xs font-semibold text-slate-700 hover:text-slate-900 underline underline-offset-2 cursor-pointer truncate">
+                                        {isEnhancing
+                                          ? copy.uploadingCloudinary
+                                          : item.image
+                                          ? copy.changePhoto
+                                          : copy.uploadPhoto}
+                                        <input
+                                          type="file"
+                                          accept="image/*"
+                                          onChange={(e) =>
+                                            handleItemPhotoUpload(cat.id, item.id, e)
+                                          }
+                                          className="hidden"
+                                        />
+                                      </label>
 
-                                    <div className="flex items-center gap-1 shrink-0">
+                                      {item.image && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleDeleteItemPhoto(
+                                              cat.id,
+                                              item.id,
+                                              item.imagePublicId
+                                            )
+                                          }
+                                          title={copy.deleteUploadedImageBtn}
+                                          className="text-[10px] font-bold text-red-600 hover:underline cursor-pointer shrink-0"
+                                        >
+                                          {copy.galleryDeleteBtn}
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    <div className="flex items-center gap-1 shrink-0 flex-wrap">
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -1593,6 +2222,23 @@ export function ControlPanel({
 
                                       <button
                                         type="button"
+                                        onClick={() =>
+                                          handleUpdateItem(cat.id, item.id, {
+                                            isOffer: !item.isOffer,
+                                          })
+                                        }
+                                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                                          item.isOffer
+                                            ? 'bg-rose-500/15 border-rose-400 text-rose-700'
+                                            : 'bg-white border-slate-200 text-slate-500 hover:text-slate-800'
+                                        }`}
+                                      >
+                                        <Tag className="w-3 h-3" />
+                                        <span>{copy.offersToggle}</span>
+                                      </button>
+
+                                      <button
+                                        type="button"
                                         onClick={() => handleDeleteItem(cat.id, item.id)}
                                         aria-label={copy.deleteItem}
                                         className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
@@ -1604,7 +2250,7 @@ export function ControlPanel({
 
                                   {item.isEnhanced && item.image && (
                                     <p className="text-[11px] text-emerald-700 font-semibold tabular-nums">
-                                      ✓ {copy.enhancedBadge}
+                                      ✓ {item.imagePublicId ? copy.cloudinarySavedBadge : copy.enhancedBadge}
                                       {item.imageSizeKb ? ` · ${item.imageSizeKb} KB` : ''}
                                     </p>
                                   )}
@@ -1732,22 +2378,47 @@ export function ControlPanel({
                                 )}
                               </div>
 
-                              <div className="flex items-center gap-2">
-                                <label className="text-xs font-semibold text-slate-600 shrink-0">
-                                  {copy.itemPrice}:
-                                </label>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  dir="ltr"
-                                  value={item.price}
-                                  onChange={(e) =>
-                                    handleUpdateItem(cat.id, item.id, {
-                                      price: Math.max(0, Number(e.target.value) || 0),
-                                    })
-                                  }
-                                  className="w-28 h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
-                                />
+                              <div className="flex flex-wrap items-center gap-3">
+                                <div className="flex items-center gap-2">
+                                  <label className="text-xs font-semibold text-slate-600 shrink-0">
+                                    {copy.itemPrice}:
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    dir="ltr"
+                                    value={item.price}
+                                    onChange={(e) =>
+                                      handleUpdateItem(cat.id, item.id, {
+                                        price: Math.max(0, Number(e.target.value) || 0),
+                                      })
+                                    }
+                                    className="w-24 h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
+                                  />
+                                </div>
+
+                                {item.isOffer && (
+                                  <div className="flex items-center gap-2">
+                                    <label className="text-[11px] font-semibold text-rose-600 shrink-0">
+                                      {copy.oldPriceLabel}:
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      dir="ltr"
+                                      value={item.oldPrice ?? ''}
+                                      onChange={(e) =>
+                                        handleUpdateItem(cat.id, item.id, {
+                                          oldPrice: e.target.value
+                                            ? Math.max(0, Number(e.target.value) || 0)
+                                            : undefined,
+                                        })
+                                      }
+                                      placeholder="200"
+                                      className="w-24 h-9 px-2.5 rounded-lg border border-rose-200 bg-rose-50/40 text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-rose-500 focus:bg-white"
+                                    />
+                                  </div>
+                                )}
                               </div>
                             </div>
                           );

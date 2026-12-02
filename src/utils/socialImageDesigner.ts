@@ -3,6 +3,7 @@ import { Language, MenuCategory, MenuData } from '../types/menu';
 import { MENU_THEMES } from './themes';
 import { getCopy } from './i18n';
 import { resolveWelcomePhrase } from './shortLink';
+import { optimizeCloudinaryUrl } from './cloudinary';
 
 export type SocialImageFormat = 'story' | 'post';
 
@@ -23,7 +24,7 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
     img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => resolve(null);
-    img.src = src;
+    img.src = optimizeCloudinaryUrl(src);
   });
 }
 

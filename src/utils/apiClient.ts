@@ -1,0 +1,305 @@
+import { MenuData, TemplateSettings, TrashedMenuItem } from '../types/menu';
+
+// Admin session token held strictly in JS memory (never in localStorage or sessionStorage)
+let adminSessionToken: string | null = null;
+
+export function setAdminSessionToken(token: string | null): void {
+  adminSessionToken = token;
+}
+
+export function getAdminSessionToken(): string | null {
+  return adminSessionToken;
+}
+
+export function getAdminAuthHeaders(
+  extra: Record<string, string> = {}
+): Record<string, string> {
+  const headers: Record<string, string> = { ...extra };
+  if (adminSessionToken) {
+    headers.Authorization = `Bearer ${adminSessionToken}`;
+  }
+  return headers;
+}
+
+export interface BackendHealthStatus {
+  ok: boolean;
+  dbMode: 'turso' | 'postgres' | 'file' | 'offline';
+  tursoConfigured?: boolean;
+  cloudinary: {
+    cloudName: string;
+    uploadPreset: string;
+    deleteConfigured: boolean;
+  };
+  error?: string;
+}
+
+export interface AdminAuthStatus {
+  configured: boolean;
+  envPasswordSet: boolean;
+  authenticated: boolean;
+}
+
+export interface BackupReminderStatus {
+  lastBackupAt: string | null;
+  dismissedUntil: string | null;
+  daysSinceLastBackup: number | null;
+  shouldRemind: boolean;
+}
+
+export async function apiGetHealth(): Promise<BackendHealthStatus> {
+  try {
+    const res = await fetch('/api/health');
+    if (!res.ok) throw new Error('Health check failed');
+    return (await res.json()) as BackendHealthStatus;
+  } catch {
+    return {
+      ok: false,
+      dbMode: 'offline',
+      cloudinary: {
+        cloudName: 'unl6znge',
+        uploadPreset: 'my_site_upload',
+        deleteConfigured: false,
+      },
+    };
+  }
+}
+
+export async function apiGetAdminStatus(): Promise<AdminAuthStatus> {
+  const res = await fetch('/api/admin/status', {
+    headers: getAdminAuthHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error('Failed to check admin auth status');
+  }
+  return (await res.json()) as AdminAuthStatus;
+}
+
+export async function apiSetupAdminPassword(password: string): Promise<{
+  ok: boolean;
+  token?: string;
+  error?: string;
+}> {
+  const res = await fetch('/api/admin/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  const data = (await res.json()) as { ok: boolean; token?: string; error?: string };
+  if (data.ok && data.token) {
+    setAdminSessionToken(data.token);
+  }
+  return data;
+}
+
+export async function apiLoginAdmin(password: string): Promise<{
+  ok: boolean;
+  token?: string;
+  error?: string;
+}> {
+  const res = await fetch('/api/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  const data = (await res.json()) as { ok: boolean; token?: string; error?: string };
+  if (data.ok && data.token) {
+    setAdminSessionToken(data.token);
+  }
+  return data;
+}
+
+export async function apiUpdateAdminPassword(password: string): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  const res = await fetch('/api/admin/password', {
+    method: 'POST',
+    headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ password }),
+  });
+  return (await res.json()) as { ok: boolean; error?: string };
+}
+
+export async function apiGetBackupStatus(): Promise<BackupReminderStatus | null> {
+  try {
+    const res = await fetch('/api/backup/status', {
+      headers: getAdminAuthHeaders(),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as BackupReminderStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function apiDownloadBackupSql(): Promise<{
+  filename: string;
+  sql: string;
+}> {
+  const res = await fetch('/api/backup/download', {
+    headers: getAdminAuthHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Backup download failed' }));
+    throw new Error(err.error || 'Backup download failed');
+  }
+  const sql = await res.text();
+  const headerName = res.headers.get('X-Backup-Filename');
+  const today = new Date().toISOString().slice(0, 10);
+  const filename = headerName || `backup-${today}.sql`;
+  return { filename, sql };
+}
+
+export async function apiRestoreBackupSql(sql: string): Promise<{
+  ok: boolean;
+  statementsExecuted?: number;
+  tablesRestored?: string[];
+  error?: string;
+}> {
+  const res = await fetch('/api/backup/restore', {
+    method: 'POST',
+    headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ sql }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || 'Restore backup failed');
+  }
+  return data as {
+    ok: boolean;
+    statementsExecuted?: number;
+    tablesRestored?: string[];
+  };
+}
+
+export async function apiDismissBackupReminder(): Promise<{
+  ok: boolean;
+  dismissedUntil?: string;
+}> {
+  const res = await fetch('/api/backup/dismiss-reminder', {
+    method: 'POST',
+    headers: getAdminAuthHeaders(),
+  });
+  if (!res.ok) return { ok: false };
+  return (await res.json()) as { ok: boolean; dismissedUntil?: string };
+}
+
+export async function apiFetchMenus(): Promise<{
+  menus: MenuData[];
+  trashed: TrashedMenuItem[];
+} | null> {
+  try {
+    const res = await fetch('/api/menus', {
+      headers: getAdminAuthHeaders(),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!Array.isArray(data.menus)) return null;
+    return {
+      menus: data.menus,
+      trashed: Array.isArray(data.trashed) ? data.trashed : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function apiFetchMenuByShortCode(
+  shortCode: string
+): Promise<MenuData | null> {
+  try {
+    const res = await fetch(`/api/menus/${encodeURIComponent(shortCode)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data.menu || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function apiSaveMenu(menu: MenuData): Promise<MenuData | null> {
+  try {
+    const id = menu.id || menu.shortCode || `client-${Date.now()}`;
+    const res = await fetch(`/api/menus/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(menu),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data.menu || menu;
+  } catch {
+    return null;
+  }
+}
+
+export async function apiTrashMenus(ids: string[]): Promise<boolean> {
+  try {
+    const res = await fetch('/api/menus/trash', {
+      method: 'POST',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ ids }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function apiRestoreMenu(id: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/menus/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      headers: getAdminAuthHeaders(),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function apiPermanentDeleteMenu(id: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/menus/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: getAdminAuthHeaders(),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function apiFetchAllTemplateSettings(): Promise<
+  Record<string, TemplateSettings>
+> {
+  try {
+    const res = await fetch('/api/templates/settings');
+    if (!res.ok) return {};
+    const data = await res.json();
+    return (data.settings || {}) as Record<string, TemplateSettings>;
+  } catch {
+    return {};
+  }
+}
+
+export async function apiSaveTemplateSettings(
+  templateId: string,
+  settings: TemplateSettings
+): Promise<TemplateSettings | null> {
+  try {
+    const res = await fetch(
+      `/api/templates/${encodeURIComponent(templateId)}/settings`,
+      {
+        method: 'PUT',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(settings),
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    return (data.settings || settings) as TemplateSettings;
+  } catch {
+    return null;
+  }
+}

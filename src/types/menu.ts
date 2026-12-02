@@ -24,9 +24,97 @@ export type RestaurantTypeId =
   | 'juice'
   | 'bakery';
 
+export type ArabicFontId =
+  | 'Cairo'
+  | 'Tajawal'
+  | 'Almarai'
+  | 'IBM Plex Sans Arabic'
+  | 'Rubik'
+  | 'Noto Kufi Arabic'
+  | 'Amiri';
+
+export type EnglishFontId =
+  | 'Poppins'
+  | 'Inter'
+  | 'Montserrat'
+  | 'Playfair Display'
+  | 'Roboto'
+  | 'Outfit'
+  | 'DM Sans';
+
+export type TemplateSectionId =
+  | 'hero'
+  | 'categories'
+  | 'bestSellers'
+  | 'offers'
+  | 'branches'
+  | 'reviews'
+  | 'footer';
+
+export type TemplateCardStyle = 'rounded' | 'sharp' | 'minimal';
+export type TemplateShadowStyle = 'none' | 'soft' | 'elevated';
+export type TemplateSpacingStyle = 'compact' | 'comfortable' | 'spacious';
+
+export interface TemplateColors {
+  primary: string;
+  secondary: string;
+  background: string;
+  text: string;
+  button: string;
+  paletteId?: string;
+}
+
+export interface TemplateFonts {
+  arHeading: ArabicFontId;
+  arBody: ArabicFontId;
+  enHeading: EnglishFontId;
+  enBody: EnglishFontId;
+}
+
+export interface TemplateDesign {
+  cardStyle: TemplateCardStyle;
+  borderRadius: number; // px: e.g. 0, 8, 16, 24
+  shadow: TemplateShadowStyle;
+  spacing: TemplateSpacingStyle;
+}
+
+export interface TemplateBackgrounds {
+  brandBackgroundImage?: string;
+  brandBackgroundPublicId?: string;
+  menuBackgroundMode?: 'solid' | 'brand' | 'custom';
+  menuBackgroundImage?: string;
+  menuBackgroundPublicId?: string;
+  menuBackgroundColor?: string;
+}
+
+export interface TemplateSettings {
+  template_id: string;
+  colors: TemplateColors;
+  fonts: TemplateFonts;
+  design: TemplateDesign;
+  layout_order: TemplateSectionId[];
+  backgrounds: TemplateBackgrounds;
+  updated_at?: string;
+}
+
+export interface SocialLinksConfig {
+  phone?: string;
+  showPhone?: boolean;
+  whatsappNumber?: string;
+  whatsappLink?: string;
+  showWhatsapp?: boolean;
+  instagramLink?: string;
+  showInstagram?: boolean;
+  tiktokLink?: string;
+  showTiktok?: boolean;
+  facebookLink?: string;
+  showFacebook?: boolean;
+}
+
 export interface GalleryPhoto {
   slot: number; // 1 to 60
   image: string;
+  publicId?: string;
   caption: string;
   sizeKb?: number;
 }
@@ -40,6 +128,9 @@ export interface MenuBranch {
   phone?: string;
   whatsapp?: string;
   workingHours?: string;
+  googleMapsUrl?: string;
+  googleMapsEmbedUrl?: string;
+  googleReviewsUrl?: string;
 }
 
 export interface MenuItem {
@@ -49,10 +140,13 @@ export interface MenuItem {
   descAr: string;
   descEn: string;
   price: number;
+  oldPrice?: number;
   image: string;
+  imagePublicId?: string;
   originalImage?: string;
   imageSizeKb?: number;
   isBestSeller: boolean;
+  isOffer?: boolean;
   isAvailable?: boolean;
   isEnhanced?: boolean;
 }
@@ -82,11 +176,14 @@ export interface MenuData {
   phone3?: string; // 4. Third Phone (Optional)
   phone4?: string; // 5. Fourth Phone (Optional)
 
+  // Social & Contact Links
+  socialLinks?: SocialLinksConfig;
+
   // Address Fields
   addressAr?: string;
   addressEn?: string;
 
-  // Up to 10 Branches (All Optional)
+  // Up to 20 Branches (All Optional)
   branches?: MenuBranch[];
 
   // Welcome Phrase under Logo
@@ -108,11 +205,22 @@ export interface MenuData {
 
   // Logo & Logo Preservation Toggle (Default ON: keeps original background/colors/shape)
   logo: string;
+  logoPublicId?: string;
   originalLogo?: string;
   keepOriginalLogo?: boolean;
 
-  // Colors & Optional Customer Color Choice Toggle (Default OFF)
+  // Brand & Menu Backgrounds (Cloudinary folder: 'uploads')
+  brandBgImage?: string;
+  brandBgImagePublicId?: string;
+  menuBgMode?: 'solid' | 'brand' | 'custom';
+  menuBgImage?: string;
+  menuBgImagePublicId?: string;
+  menuBgColor?: string;
+
+  // Colors & Per-Template Customization
   theme: ThemeId;
+  templateId?: string;
+  templateSettings?: TemplateSettings;
   allowCustomerColorChoice?: boolean;
 
   // Optional QR Code Toggle (Default OFF)

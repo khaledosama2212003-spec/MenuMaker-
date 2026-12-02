@@ -52,6 +52,88 @@ export function buildGoogleMapsHref(address: string): string {
   )}`;
 }
 
+export function buildGoogleMapsDirectionsHref(
+  mapsUrl?: string,
+  address?: string
+): string {
+  const raw = (mapsUrl || '').trim();
+  if (raw && /^https?:\/\//i.test(raw)) {
+    return raw;
+  }
+  const addr = (address || '').trim();
+  if (!addr) return 'https://www.google.com/maps';
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+    addr
+  )}`;
+}
+
+/**
+ * Safely extracts an embeddable Google Maps iframe URL from:
+ * - full `<iframe src="..."></iframe>` HTML snippet
+ * - a direct Google Maps embed URL (`google.com/maps/embed...`)
+ * - or converts a normal Google Maps URL / address into a standard `?q=...&output=embed` URL
+ */
+export function extractGoogleMapsEmbedSrc(
+  embedInput?: string,
+  mapsUrl?: string,
+  fallbackAddress?: string
+): string {
+  const rawEmbed = (embedInput || '').trim();
+  if (rawEmbed) {
+    const srcMatch = rawEmbed.match(/src=["']([^"']+)["']/i);
+    const candidate = srcMatch ? srcMatch[1] : rawEmbed;
+    if (/^https?:\/\//i.test(candidate)) {
+      if (candidate.includes('/maps/embed') || candidate.includes('output=embed')) {
+        return candidate;
+      }
+      return `https://maps.google.com/maps?q=${encodeURIComponent(
+        fallbackAddress?.trim() || candidate
+      )}&output=embed`;
+    }
+  }
+
+  const rawUrl = (mapsUrl || '').trim();
+  if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+    const atCoords = rawUrl.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+    if (atCoords) {
+      return `https://maps.google.com/maps?q=${atCoords[1]},${atCoords[2]}&output=embed`;
+    }
+    if (fallbackAddress?.trim()) {
+      return `https://maps.google.com/maps?q=${encodeURIComponent(
+        fallbackAddress.trim()
+      )}&output=embed`;
+    }
+  }
+
+  if (fallbackAddress?.trim()) {
+    return `https://maps.google.com/maps?q=${encodeURIComponent(
+      fallbackAddress.trim()
+    )}&output=embed`;
+  }
+
+  return '';
+}
+
+export function buildSocialWhatsAppUrl(
+  whatsappNumber?: string,
+  whatsappLink?: string
+): string {
+  const link = (whatsappLink || '').trim();
+  if (link) {
+    return /^https?:\/\//i.test(link) ? link : `https://${link}`;
+  }
+  const num = formatWhatsAppNumber(whatsappNumber || '');
+  if (!num) return '';
+  return `https://wa.me/${num}`;
+}
+
+export function normalizeExternalUrl(raw?: string): string {
+  const val = (raw || '').trim();
+  if (!val) return '';
+  if (/^https?:\/\//i.test(val)) return val;
+  return `https://${val}`;
+}
+
 export function isRestaurantOpenNow(openTime?: string, closeTime?: string): boolean | null {
   if (!openTime || !closeTime) return null;
   const [oh, om] = openTime.split(':').map(Number);

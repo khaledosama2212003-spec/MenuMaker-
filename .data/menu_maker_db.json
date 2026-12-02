@@ -1,0 +1,109 @@
+{
+  "menus": {
+    "client-1796243199382": {
+      "id": "client-1796243199382",
+      "shortCode": "zamalek-cafe",
+      "restaurantType": "cafe",
+      "restaurantNameAr": "كافيه الزمالك",
+      "restaurantNameEn": "Zamalek Cafe",
+      "menuLanguageMode": "both",
+      "phone": "01012345678",
+      "whatsappPhone": "01012345678",
+      "logo": "",
+      "keepOriginalLogo": true,
+      "theme": "brown-beige",
+      "allowCustomerColorChoice": false,
+      "showQrCode": false,
+      "categories": [
+        {
+          "id": "cat-hot",
+          "nameAr": "مشروبات ساخنة",
+          "nameEn": "Hot Drinks",
+          "items": [
+            {
+              "id": "c1",
+              "nameAr": "سبانش لاتيه ساخن",
+              "nameEn": "Hot Spanish Latte",
+              "descAr": "إسبريسو محمص طازج مع حليب مكثف",
+              "descEn": "Fresh roasted espresso with condensed milk",
+              "price": 85,
+              "image": "",
+              "isBestSeller": true,
+              "isEnhanced": false
+            },
+            {
+              "id": "c2",
+              "nameAr": "قهوة تركي بالبندق",
+              "nameEn": "Hazelnut Turkish Coffee",
+              "descAr": "قهوة تركي أصلية على السبرتاية",
+              "descEn": "Authentic slow-brewed hazelnut Turkish coffee",
+              "price": 50,
+              "image": "",
+              "isBestSeller": false,
+              "isEnhanced": false
+            }
+          ]
+        },
+        {
+          "id": "cat-cold",
+          "nameAr": "مشروبات باردة",
+          "nameEn": "Cold Drinks",
+          "items": [
+            {
+              "id": "c3",
+              "nameAr": "آيس كراميل ماكياتو",
+              "nameEn": "Iced Caramel Macchiato",
+              "descAr": "قهوة مثلجة مع صوص الكراميل",
+              "descEn": "Chilled espresso over milk & caramel drizzle",
+              "price": 95,
+              "image": "/src/assets/images/food_egyptian_drinks_1796134615020.jpg",
+              "isBestSeller": true,
+              "isEnhanced": true
+            }
+          ]
+        },
+        {
+          "id": "cat-desserts",
+          "nameAr": "حلويات",
+          "nameEn": "Desserts",
+          "items": [
+            {
+              "id": "c4",
+              "nameAr": "تشيز كيك لوتس",
+              "nameEn": "Lotus Cheesecake",
+              "descAr": "تشيز كيك كريمي بصوص اللوتس",
+              "descEn": "Creamy cheesecake topped with lotus spread",
+              "price": 120,
+              "image": "",
+              "isBestSeller": true,
+              "isEnhanced": false
+            }
+          ]
+        },
+        {
+          "id": "cat-breakfast",
+          "nameAr": "فطار",
+          "nameEn": "Breakfast",
+          "items": [
+            {
+              "id": "c5",
+              "nameAr": "كرواسون جبنة وتركي",
+              "nameEn": "Cheese & Turkey Croissant",
+              "descAr": "كرواسون فرنسي مخبوز بالزبدة",
+              "descEn": "Flaky butter croissant with smoked turkey & cheese",
+              "price": 90,
+              "image": "",
+              "isBestSeller": false,
+              "isEnhanced": false
+            }
+          ]
+        }
+      ],
+      "createdAt": "2026-12-02",
+      "isActive": true
+    }
+  },
+  "trashed": {},
+  "templateSettings": {},
+  "images": {}
+}

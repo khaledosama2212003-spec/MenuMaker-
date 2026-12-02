@@ -1,0 +1,261 @@
+import express from 'express';
+import {
+  authenticateAdminPassword,
+  getAdminAuthStatus,
+  requireAdminAuth,
+  setupInitialAdminPassword,
+  updateAdminPassword,
+} from './auth.js';
+import {
+  dismissBackupReminderFor7Days,
+  generateSqlBackup,
+  getBackupReminderStatus,
+  restoreSqlBackup,
+} from './backup.js';
+import {
+  dbDeleteImageAndCloudinary,
+  dbGetAllTemplateSettings,
+  dbGetHealth,
+  dbGetMenuByShortCode,
+  dbListMenus,
+  dbPermanentDeleteMenu,
+  dbRestoreMenu,
+  dbSaveTemplateSettings,
+  dbTrashMenus,
+  dbUpsertMenu,
+  ensureMigrated,
+} from './db.js';
+
+export function createApiRouter() {
+  const router = express.Router();
+  router.use(express.json({ limit: '26mb' }));
+
+  router.get('/health', async (_req, res) => {
+    try {
+      const health = await dbGetHealth();
+      res.json(health);
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Health error' });
+    }
+  });
+
+  // Admin Authentication Routes (Server-Side Verified)
+  router.get('/admin/status', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+      const status = await getAdminAuthStatus(token);
+      res.json(status);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Auth status failed' });
+    }
+  });
+
+  router.post('/admin/setup', async (req, res) => {
+    try {
+      const password = String(req.body?.password || '');
+      const result = await setupInitialAdminPassword(password);
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Setup failed' });
+    }
+  });
+
+  router.post('/admin/login', async (req, res) => {
+    try {
+      const password = String(req.body?.password || '');
+      const result = await authenticateAdminPassword(password);
+      if (!result.ok) {
+        return res.status(401).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Login failed' });
+    }
+  });
+
+  router.post('/admin/password', requireAdminAuth, async (req, res) => {
+    try {
+      const password = String(req.body?.password || '');
+      const result = await updateAdminPassword(password);
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Update failed' });
+    }
+  });
+
+  // Turso Backup & Restore Routes (Admin Only)
+  router.get('/backup/status', requireAdminAuth, async (_req, res) => {
+    try {
+      const status = await getBackupReminderStatus();
+      res.json(status);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to read backup status' });
+    }
+  });
+
+  router.get('/backup/download', requireAdminAuth, async (_req, res) => {
+    try {
+      const dump = await generateSqlBackup();
+      res.setHeader('Content-Type', 'application/sql; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${dump.filename}"`
+      );
+      res.setHeader('X-Backup-Filename', dump.filename);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(dump.sql);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Backup generation failed' });
+    }
+  });
+
+  router.post('/backup/restore', requireAdminAuth, async (req, res) => {
+    try {
+      const sql = typeof req.body?.sql === 'string' ? req.body.sql : '';
+      if (!sql.trim()) {
+        return res.status(400).json({ error: 'SQL backup content is required' });
+      }
+      const result = await restoreSqlBackup(sql);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(400).json({
+        ok: false,
+        error: err?.message || 'Backup restore failed',
+      });
+    }
+  });
+
+  router.post('/backup/dismiss-reminder', requireAdminAuth, async (_req, res) => {
+    try {
+      const result = await dismissBackupReminderFor7Days();
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to dismiss reminder' });
+    }
+  });
+
+  router.post('/migrate', requireAdminAuth, async (_req, res) => {
+    try {
+      const result = await ensureMigrated();
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Migration failed' });
+    }
+  });
+
+  // Public Customer Menu Endpoint
+  router.get('/menus/:code', async (req, res) => {
+    try {
+      const menu = await dbGetMenuByShortCode(req.params.code);
+      if (!menu) {
+        return res.status(404).json({ error: 'Menu not found' });
+      }
+      return res.json({ menu });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to fetch menu' });
+    }
+  });
+
+  // Admin Menu & Template Management Endpoints
+  router.get('/menus', requireAdminAuth, async (_req, res) => {
+    try {
+      const data = await dbListMenus();
+      res.json(data);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load menus' });
+    }
+  });
+
+  router.post('/menus', requireAdminAuth, async (req, res) => {
+    try {
+      const saved = await dbUpsertMenu(req.body);
+      res.json({ ok: true, menu: saved });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to save menu' });
+    }
+  });
+
+  router.put('/menus/:id', requireAdminAuth, async (req, res) => {
+    try {
+      const saved = await dbUpsertMenu({ ...req.body, id: req.params.id });
+      res.json({ ok: true, menu: saved });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to update menu' });
+    }
+  });
+
+  router.post('/menus/trash', requireAdminAuth, async (req, res) => {
+    try {
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+      await dbTrashMenus(ids);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to trash menus' });
+    }
+  });
+
+  router.post('/menus/:id/restore', requireAdminAuth, async (req, res) => {
+    try {
+      await dbRestoreMenu(req.params.id);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to restore menu' });
+    }
+  });
+
+  router.delete('/menus/:id', requireAdminAuth, async (req, res) => {
+    try {
+      await dbPermanentDeleteMenu(req.params.id);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to delete menu' });
+    }
+  });
+
+  router.post('/images/delete', requireAdminAuth, async (req, res) => {
+    try {
+      const publicId = String(req.body?.public_id || req.body?.publicId || '').trim();
+      if (!publicId) {
+        return res.status(400).json({ error: 'public_id is required' });
+      }
+      const result = await dbDeleteImageAndCloudinary(publicId);
+      return res.json({ ok: true, ...result });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to delete image' });
+    }
+  });
+
+  router.get('/templates/settings', async (_req, res) => {
+    try {
+      const settings = await dbGetAllTemplateSettings();
+      res.json({ settings });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load template settings' });
+    }
+  });
+
+  router.put('/templates/:templateId/settings', requireAdminAuth, async (req, res) => {
+    try {
+      const saved = await dbSaveTemplateSettings(req.params.templateId, req.body || {});
+      res.json({ ok: true, settings: saved });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to save template settings' });
+    }
+  });
+
+  return router;
+}
+
+export function createBackendApp() {
+  const app = express();
+  app.use('/api', createApiRouter());
+  return app;
+}
+

@@ -5,18 +5,40 @@ import {
   MenuData,
   MenuTemplate,
   RestaurantTypeId,
+  TemplateSettings,
+  ThemeId,
   TrashedMenuItem,
 } from './types/menu';
 import { DEFAULT_MENU } from './data/defaultMenu';
 import { getCopy } from './utils/i18n';
 import { getPresetByType } from './utils/restaurantPresets';
 import {
+  apiFetchAllTemplateSettings,
+  apiFetchMenuByShortCode,
+  apiFetchMenus,
+  apiPermanentDeleteMenu,
+  apiRestoreMenu,
+  apiSaveMenu,
+  apiSaveTemplateSettings,
+  apiTrashMenus,
+  apiUpdateAdminPassword,
+  getAdminSessionToken,
+  setAdminSessionToken,
+} from './utils/apiClient';
+import { deleteImageFromCloudinaryAndDb } from './utils/cloudinary';
+import {
+  ColorPalettePreset,
+  buildDefaultTemplateSettings,
+  loadAllTemplateSettingsFromStorage,
+  resolveTemplateSettingsForTemplate,
+  saveTemplateSettingsToStorage,
+} from './utils/themeLibrary';
+import {
   buildLocalTestMenuLink,
   buildShortMenuLink,
   checkMenuLinkHealth,
   clearDraftAutosave,
   extractShortCodeFromLocation,
-  isOwnerSessionUnlocked,
   isShortCodeDeleted,
   loadClientMenus,
   loadDraftAutosave,
@@ -29,7 +51,6 @@ import {
   saveDraftAutosave,
   saveMenuToRegistry,
   saveTrashMenus,
-  setOwnerSessionUnlocked,
   slugifyClientCode,
   unmarkCodeDeleted,
 } from './utils/shortLink';
@@ -40,6 +61,7 @@ import { DesignImagesModal } from './components/DesignImagesModal';
 import { CustomerMenuView } from './components/CustomerMenuView';
 import { OwnerAuthGate } from './components/OwnerAuthGate';
 import { ClientDashboard } from './components/ClientDashboard';
+import { TemplateCustomizerModal } from './components/TemplateCustomizerModal';
 
 const LANG_STORAGE_KEY = 'menu_maker_lang_v1';
 
@@ -59,7 +81,9 @@ export default function App() {
     extractShortCodeFromLocation
   );
 
-  const [ownerUnlocked, setOwnerUnlocked] = useState<boolean>(isOwnerSessionUnlocked);
+  const [ownerUnlocked, setOwnerUnlocked] = useState<boolean>(() =>
+    Boolean(getAdminSessionToken())
+  );
   const [clients, setClients] = useState<MenuData[]>(() => loadClientMenus(DEFAULT_MENU));
   const [trashedMenus, setTrashedMenus] = useState<TrashedMenuItem[]>(() =>
     loadTrashMenus()
@@ -77,6 +101,13 @@ export default function App() {
   const [mobileTab, setMobileTab] = useState<'editor' | 'preview'>('editor');
   const [qrTargetMenu, setQrTargetMenu] = useState<MenuData | null>(null);
   const [designModalOpen, setDesignModalOpen] = useState(false);
+  const [designCustomizerOpen, setDesignCustomizerOpen] = useState(false);
+
+  const [templateSettingsMap, setTemplateSettingsMap] = useState<
+    Record<string, TemplateSettings>
+  >(() => loadAllTemplateSettingsFromStorage());
+  const [remoteCustomerMenu, setRemoteCustomerMenu] = useState<MenuData | null>(null);
+  const [customerLoading, setCustomerLoading] = useState(false);
 
   const copy = getCopy(lang);
 
@@ -99,6 +130,78 @@ export default function App() {
       // Ignore storage errors
     }
   }, [lang]);
+
+  // Load customer menu directly from Postgres/API if opened on a new device/session
+  useEffect(() => {
+    if (!customerShortCode) {
+      setRemoteCustomerMenu(null);
+      return;
+    }
+    let active = true;
+    setCustomerLoading(true);
+    apiFetchMenuByShortCode(customerShortCode)
+      .then((menu) => {
+        if (!active || !menu) return;
+        setRemoteCustomerMenu(menu);
+        saveMenuToRegistry(customerShortCode, menu);
+      })
+      .finally(() => {
+        if (active) setCustomerLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [customerShortCode]);
+
+  // Hydrate clients, trashed menus, and independent template settings from Postgres/API
+  useEffect(() => {
+    if (customerShortCode || !ownerUnlocked) return;
+    let active = true;
+    Promise.all([apiFetchMenus(), apiFetchAllTemplateSettings()]).then(
+      ([menusRes, settingsRes]) => {
+        if (!active) return;
+        if (menusRes && menusRes.menus.length > 0) {
+          setClients((prev) => {
+            const byId = new Map<string, MenuData>();
+            for (const item of prev) {
+              byId.set(item.id || item.shortCode || '', item);
+            }
+            for (const remote of menusRes.menus) {
+              const key = remote.id || remote.shortCode || '';
+              if (key) byId.set(key, remote);
+              if (remote.shortCode) saveMenuToRegistry(remote.shortCode, remote);
+            }
+            return Array.from(byId.values());
+          });
+        }
+        if (menusRes && menusRes.trashed.length > 0) {
+          setTrashedMenus((prev) => {
+            const byId = new Map<string, TrashedMenuItem>();
+            for (const t of prev) {
+              byId.set(t.menu.id || t.menu.shortCode || '', t);
+            }
+            for (const remoteT of menusRes.trashed) {
+              const key = remoteT.menu.id || remoteT.menu.shortCode || '';
+              if (key) byId.set(key, remoteT);
+            }
+            return Array.from(byId.values());
+          });
+        }
+        if (settingsRes && Object.keys(settingsRes).length > 0) {
+          setTemplateSettingsMap((prev) => {
+            const merged = { ...prev, ...settingsRes };
+            Object.entries(merged).forEach(([tid, ts]) => {
+              saveTemplateSettingsToStorage(tid, ts);
+            });
+            return merged;
+          });
+        }
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [customerShortCode, ownerUnlocked]);
 
   // Persist published client menus & trash lists
   useEffect(() => {
@@ -191,6 +294,17 @@ export default function App() {
       )
     );
     saveMenuToRegistry(finalCode, publishedRecord);
+    void apiSaveMenu(publishedRecord);
+    if (publishedRecord.templateId && publishedRecord.templateSettings) {
+      saveTemplateSettingsToStorage(
+        publishedRecord.templateId,
+        publishedRecord.templateSettings
+      );
+      void apiSaveTemplateSettings(
+        publishedRecord.templateId,
+        publishedRecord.templateSettings
+      );
+    }
     clearDraftAutosave(activeClientId);
     setDraftMenu(publishedRecord);
     setHasUnsavedChanges(false);
@@ -275,6 +389,7 @@ export default function App() {
       });
 
       markCodesDeleted(deletedCodes);
+      void apiTrashMenus(clientKeys);
       setClients((prev) =>
         prev.filter((c) => !clientKeys.includes(c.id || c.shortCode || ''))
       );
@@ -310,6 +425,7 @@ export default function App() {
       const nextMenu: MenuData = { ...restored, shortCode: restoredCode };
       unmarkCodeDeleted(restoredCode);
       saveMenuToRegistry(restoredCode, nextMenu);
+      void apiRestoreMenu(clientKey);
 
       setClients((prev) => [nextMenu, ...prev]);
       setTrashedMenus((prev) =>
@@ -319,23 +435,135 @@ export default function App() {
     [trashedMenus, clients]
   );
 
-  const handlePermanentDelete = useCallback((clientKey: string) => {
-    setTrashedMenus((prev) =>
-      prev.filter((t) => (t.menu.id || t.menu.shortCode || '') !== clientKey)
-    );
-  }, []);
+  const handlePermanentDelete = useCallback(
+    (clientKey: string) => {
+      const target = trashedMenus.find(
+        (t) => (t.menu.id || t.menu.shortCode || '') === clientKey
+      );
+      if (target) {
+        const publicIds: string[] = [];
+        if (target.menu.logoPublicId) publicIds.push(target.menu.logoPublicId);
+        if (target.menu.brandBgImagePublicId) publicIds.push(target.menu.brandBgImagePublicId);
+        if (target.menu.menuBgImagePublicId) publicIds.push(target.menu.menuBgImagePublicId);
+        target.menu.categories.forEach((cat) =>
+          cat.items.forEach((it) => {
+            if (it.imagePublicId) publicIds.push(it.imagePublicId);
+          })
+        );
+        (target.menu.galleryPhotos || []).forEach((g) => {
+          if (g.publicId) publicIds.push(g.publicId);
+        });
+        publicIds.forEach((pid) => {
+          void deleteImageFromCloudinaryAndDb(pid);
+        });
+      }
+      void apiPermanentDeleteMenu(clientKey);
+      setTrashedMenus((prev) =>
+        prev.filter((t) => (t.menu.id || t.menu.shortCode || '') !== clientKey)
+      );
+    },
+    [trashedMenus]
+  );
+
+  const handleSaveTemplateSettings = useCallback(
+    async (templateId: string, settings: TemplateSettings) => {
+      const normalized: TemplateSettings = {
+        ...settings,
+        template_id: templateId,
+        updated_at: new Date().toISOString(),
+      };
+      setTemplateSettingsMap((prev) => ({
+        ...prev,
+        [templateId]: normalized,
+      }));
+      saveTemplateSettingsToStorage(templateId, normalized);
+      await apiSaveTemplateSettings(templateId, normalized);
+    },
+    []
+  );
+
+  const handleApplyPaletteToClient = useCallback(
+    async (clientKey: string, palette: ColorPalettePreset) => {
+      let updatedMenu: MenuData | null = null;
+      const standardThemes: ThemeId[] = [
+        'black-gold',
+        'red-black',
+        'green-white',
+        'blue-white',
+        'brown-beige',
+        'pink-white',
+      ];
+      const matchedTheme = standardThemes.includes(palette.id as ThemeId)
+        ? (palette.id as ThemeId)
+        : undefined;
+
+      setClients((prev) =>
+        prev.map((c) => {
+          if ((c.id || c.shortCode) !== clientKey) return c;
+          const baseSettings =
+            c.templateSettings ||
+            buildDefaultTemplateSettings(c.templateId || c.id || 'custom', c.theme);
+          const nextSettings: TemplateSettings = {
+            ...baseSettings,
+            colors: {
+              primary: palette.primary,
+              secondary: palette.secondary,
+              background: palette.background,
+              text: palette.text,
+              button: palette.button,
+              paletteId: palette.id,
+            },
+            backgrounds: {
+              ...baseSettings.backgrounds,
+              menuBackgroundColor: palette.background,
+            },
+            updated_at: new Date().toISOString(),
+          };
+          updatedMenu = {
+            ...c,
+            theme: matchedTheme || c.theme,
+            menuBgColor: palette.background,
+            templateSettings: nextSettings,
+          };
+          return updatedMenu;
+        })
+      );
+
+      if (updatedMenu) {
+        const menuObj = updatedMenu as MenuData;
+        if (menuObj.shortCode) saveMenuToRegistry(menuObj.shortCode, menuObj);
+        await apiSaveMenu(menuObj);
+      }
+    },
+    []
+  );
 
   // STRICT CUSTOMER VIEW MODE: triggered on #/m/code (or ?m=code / /m/code)
   const customerMenu = useMemo(() => {
     if (!customerShortCode) return null;
     if (isShortCodeDeleted(customerShortCode)) return null;
+    if (remoteCustomerMenu) return remoteCustomerMenu;
     const fromRegistry = loadMenuFromRegistry(customerShortCode);
     if (fromRegistry) return fromRegistry;
     const matched = clients.find((c) => c.shortCode === customerShortCode);
     return matched || null;
-  }, [customerShortCode, clients]);
+  }, [customerShortCode, clients, remoteCustomerMenu]);
 
   if (customerShortCode) {
+    if (customerLoading && !customerMenu) {
+      return (
+        <div
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          className="min-h-screen flex flex-col items-center justify-center p-6 text-center bg-slate-50 text-slate-700"
+        >
+          <UtensilsCrossed className="w-10 h-10 text-slate-400 mb-3 animate-pulse" />
+          <p className="text-sm font-bold">
+            {lang === 'ar' ? 'جاري تحميل المنيو...' : 'Loading menu...'}
+          </p>
+        </div>
+      );
+    }
+
     if (!customerMenu || customerMenu.isActive === false) {
       return (
         <div
@@ -361,8 +589,8 @@ export default function App() {
     );
   }
 
-  // OWNER PASSWORD GATE
-  if (!ownerUnlocked) {
+  // OWNER PASSWORD GATE (server-verified Bearer session)
+  if (!ownerUnlocked || !getAdminSessionToken()) {
     return (
       <OwnerAuthGate
         lang={lang}
@@ -408,15 +636,22 @@ export default function App() {
     };
     const nextList = [newClient, ...clients];
     setClients(nextList);
+    void apiSaveMenu(newClient);
     openClientInEditor(newClient.id!, nextList);
   };
 
   const handleCreateFromTemplate = (template: MenuTemplate) => {
     const existingCodes = clients.map((c) => c.shortCode || '');
     const code = slugifyClientCode(template.nameEn, existingCodes);
+    const resolvedSettings = resolveTemplateSettingsForTemplate(
+      template,
+      templateSettingsMap
+    );
     const newClient: MenuData = {
       id: `client-${Date.now()}`,
       shortCode: code,
+      templateId: template.id,
+      templateSettings: resolvedSettings,
       restaurantType: template.restaurantType,
       restaurantNameAr: template.nameAr,
       restaurantNameEn: template.nameEn,
@@ -426,6 +661,14 @@ export default function App() {
       logo: '',
       keepOriginalLogo: true,
       theme: template.theme,
+      brandBgImage: resolvedSettings.backgrounds?.brandBackgroundImage || '',
+      brandBgImagePublicId: resolvedSettings.backgrounds?.brandBackgroundPublicId,
+      menuBgMode: resolvedSettings.backgrounds?.menuBackgroundMode || 'solid',
+      menuBgImage: resolvedSettings.backgrounds?.menuBackgroundImage || '',
+      menuBgImagePublicId: resolvedSettings.backgrounds?.menuBackgroundPublicId,
+      menuBgColor:
+        resolvedSettings.backgrounds?.menuBackgroundColor ||
+        resolvedSettings.colors.background,
       allowCustomerColorChoice: false,
       showQrCode: false,
       categories: template.categories.map((cat) => ({
@@ -437,6 +680,7 @@ export default function App() {
     };
     const nextList = [newClient, ...clients];
     setClients(nextList);
+    void apiSaveMenu(newClient);
     openClientInEditor(newClient.id!, nextList);
   };
 
@@ -459,21 +703,50 @@ export default function App() {
       })),
     };
     setClients((prev) => [copyMenu, ...prev]);
+    void apiSaveMenu(copyMenu);
   };
 
   const handleToggleClientActive = (clientKey: string) => {
+    let toggled: MenuData | null = null;
     setClients((prev) =>
-      prev.map((c) =>
-        (c.id || c.shortCode) === clientKey
-          ? { ...c, isActive: c.isActive === false }
-          : c
-      )
+      prev.map((c) => {
+        if ((c.id || c.shortCode) !== clientKey) return c;
+        toggled = { ...c, isActive: c.isActive === false };
+        return toggled;
+      })
     );
+    if (toggled) {
+      const m = toggled as MenuData;
+      if (m.shortCode) saveMenuToRegistry(m.shortCode, m);
+      void apiSaveMenu(m);
+    }
   };
 
   const handleLockOwner = () => {
-    setOwnerSessionUnlocked(false);
+    setAdminSessionToken(null);
     setOwnerUnlocked(false);
+  };
+
+  const handleReloadAfterBackupRestore = async () => {
+    const [menusRes, settingsRes] = await Promise.all([
+      apiFetchMenus(),
+      apiFetchAllTemplateSettings(),
+    ]);
+    if (menusRes) {
+      setClients(menusRes.menus);
+      setTrashedMenus(menusRes.trashed);
+      saveClientMenus(menusRes.menus);
+      saveTrashMenus(menusRes.trashed);
+      menusRes.menus.forEach((m) => {
+        if (m.shortCode) saveMenuToRegistry(m.shortCode, m);
+      });
+    }
+    if (settingsRes) {
+      setTemplateSettingsMap(settingsRes);
+      Object.entries(settingsRes).forEach(([tid, ts]) => {
+        saveTemplateSettingsToStorage(tid, ts);
+      });
+    }
   };
 
   const handleAttemptBackToDashboard = () => {
@@ -493,6 +766,7 @@ export default function App() {
           clients={clients}
           trashedMenus={trashedMenus}
           deleteSuccessMsg={deleteSuccessMsg}
+          templateSettingsMap={templateSettingsMap}
           lang={lang}
           onChangeLang={setLang}
           onOpenEditor={(clientKey) => openClientInEditor(clientKey)}
@@ -507,6 +781,10 @@ export default function App() {
           onOpenClientQr={(client) => {
             if (client.showQrCode === true) setQrTargetMenu(client);
           }}
+          onSaveTemplateSettings={handleSaveTemplateSettings}
+          onApplyPaletteToClient={handleApplyPaletteToClient}
+          onBackupRestored={handleReloadAfterBackupRestore}
+          onUpdateOwnerPassword={(pw) => apiUpdateAdminPassword(pw)}
           onLockOwner={handleLockOwner}
         />
 
@@ -588,6 +866,7 @@ export default function App() {
           onVerifyAndRepairLink={handleVerifyAndRepairDraftLink}
           onBackToDashboard={handleAttemptBackToDashboard}
           onOpenDesignImages={() => setDesignModalOpen(true)}
+          onOpenDesignCustomizer={() => setDesignCustomizerOpen(true)}
           onGenerateQr={() => {
             if (draftMenu.showQrCode !== true) return;
             const published = handleConfirmEdits();
@@ -679,6 +958,53 @@ export default function App() {
         menu={draftMenu}
         lang={lang}
       />
+
+      {/* Per-Menu / Per-Template Live Design Customizer Modal */}
+      {designCustomizerOpen && (
+        <TemplateCustomizerModal
+          isOpen={designCustomizerOpen}
+          onClose={() => setDesignCustomizerOpen(false)}
+          title={
+            lang === 'ar'
+              ? draftMenu.restaurantNameAr || draftMenu.restaurantNameEn
+              : draftMenu.restaurantNameEn || draftMenu.restaurantNameAr
+          }
+          previewMenu={draftMenu}
+          initialSettings={
+            draftMenu.templateSettings ||
+            buildDefaultTemplateSettings(
+              draftMenu.templateId || draftMenu.id || 'custom',
+              draftMenu.theme
+            )
+          }
+          lang={lang}
+          onChangeLang={setLang}
+          onSave={async (nextSettings) => {
+            updateDraftMenu((prev) => ({
+              ...prev,
+              templateSettings: nextSettings,
+              brandBgImage:
+                nextSettings.backgrounds?.brandBackgroundImage ?? prev.brandBgImage,
+              brandBgImagePublicId:
+                nextSettings.backgrounds?.brandBackgroundPublicId ??
+                prev.brandBgImagePublicId,
+              menuBgMode:
+                nextSettings.backgrounds?.menuBackgroundMode ?? prev.menuBgMode,
+              menuBgImage:
+                nextSettings.backgrounds?.menuBackgroundImage ?? prev.menuBgImage,
+              menuBgImagePublicId:
+                nextSettings.backgrounds?.menuBackgroundPublicId ??
+                prev.menuBgImagePublicId,
+              menuBgColor:
+                nextSettings.backgrounds?.menuBackgroundColor ||
+                nextSettings.colors.background,
+            }));
+            if (draftMenu.templateId) {
+              await handleSaveTemplateSettings(draftMenu.templateId, nextSettings);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
