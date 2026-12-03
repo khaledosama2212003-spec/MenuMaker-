@@ -1282,3 +1282,93 @@ export async function dbDeleteImageAndCloudinary(publicId: string): Promise<{
     };
   }
 }
+
+export interface ServerMenuAnalytics {
+  menuKey: string;
+  totalViews: number;
+  totalItemClicks: number;
+  itemClicks: Record<
+    string,
+    { itemId: string; nameAr: string; nameEn: string; clicks: number }
+  >;
+  dailyViews: Record<string, number>;
+  updatedAt: string;
+}
+
+function normalizeAnalyticsKey(idOrCode: string): string {
+  return idOrCode.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+}
+
+function emptyAnalytics(menuKey: string): ServerMenuAnalytics {
+  return {
+    menuKey,
+    totalViews: 0,
+    totalItemClicks: 0,
+    itemClicks: {},
+    dailyViews: {},
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export async function dbGetMenuAnalytics(
+  idOrCode: string
+): Promise<ServerMenuAnalytics> {
+  const safeKey = normalizeAnalyticsKey(idOrCode);
+  if (!safeKey) return emptyAnalytics(idOrCode);
+  const raw = await dbGetSiteSetting(`analytics:${safeKey}`);
+  if (!raw) return emptyAnalytics(idOrCode);
+  try {
+    const parsed = JSON.parse(raw) as Partial<ServerMenuAnalytics>;
+    return {
+      menuKey: idOrCode,
+      totalViews: Number(parsed.totalViews || 0),
+      totalItemClicks: Number(parsed.totalItemClicks || 0),
+      itemClicks:
+        parsed.itemClicks && typeof parsed.itemClicks === 'object'
+          ? parsed.itemClicks
+          : {},
+      dailyViews:
+        parsed.dailyViews && typeof parsed.dailyViews === 'object'
+          ? parsed.dailyViews
+          : {},
+      updatedAt: parsed.updatedAt || new Date().toISOString(),
+    };
+  } catch {
+    return emptyAnalytics(idOrCode);
+  }
+}
+
+export async function dbTrackMenuAnalyticsEvent(
+  idOrCode: string,
+  event:
+    | { type: 'view' }
+    | { type: 'item_click'; itemId: string; nameAr?: string; nameEn?: string }
+): Promise<ServerMenuAnalytics> {
+  const safeKey = normalizeAnalyticsKey(idOrCode);
+  const current = await dbGetMenuAnalytics(idOrCode);
+  const today = new Date().toISOString().slice(0, 10);
+
+  if (event.type === 'view') {
+    current.totalViews += 1;
+    current.dailyViews[today] = Number(current.dailyViews[today] || 0) + 1;
+  } else if (event.type === 'item_click' && event.itemId) {
+    const existing = current.itemClicks[event.itemId] || {
+      itemId: event.itemId,
+      nameAr: event.nameAr || '',
+      nameEn: event.nameEn || '',
+      clicks: 0,
+    };
+    existing.clicks += 1;
+    if (event.nameAr) existing.nameAr = event.nameAr;
+    if (event.nameEn) existing.nameEn = event.nameEn;
+    current.itemClicks[event.itemId] = existing;
+    current.totalItemClicks += 1;
+  }
+
+  current.updatedAt = new Date().toISOString();
+  if (safeKey) {
+    await dbSetSiteSetting(`analytics:${safeKey}`, JSON.stringify(current));
+  }
+  return current;
+}
+

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { UtensilsCrossed } from 'lucide-react';
 import {
+  GoogleReviewSlot,
   Language,
   MenuData,
   MenuStatus,
@@ -730,6 +731,67 @@ export default function App() {
     [clients, draftMenu]
   );
 
+  const googleReviewsTimerRef = useRef<number | null>(null);
+
+  const handleSaveClientGoogleReviews = useCallback(
+    async (
+      clientKey: string,
+      patch: {
+        googleReviewsEnabled?: boolean;
+        googleMapsReviewLinks?: string[];
+        googleReviewSlots?: GoogleReviewSlot[];
+      },
+      immediate?: boolean
+    ) => {
+      if (!clientKey) return;
+      let latestUpdated: MenuData | null = null;
+
+      setClients((prev) =>
+        prev.map((c) => {
+          if ((c.id || c.shortCode) !== clientKey) return c;
+          latestUpdated = { ...c, ...patch };
+          return latestUpdated;
+        })
+      );
+
+      if (draftMenu && (draftMenu.id || draftMenu.shortCode) === clientKey) {
+        setDraftMenu((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, ...patch };
+          if (!latestUpdated) latestUpdated = next;
+          return next;
+        });
+      }
+
+      const fallbackSource =
+        latestUpdated ||
+        clients.find((c) => (c.id || c.shortCode) === clientKey) ||
+        (draftMenu && (draftMenu.id || draftMenu.shortCode) === clientKey
+          ? draftMenu
+          : null);
+
+      if (!fallbackSource) return;
+      const merged: MenuData = { ...fallbackSource, ...patch };
+      if (merged.shortCode) {
+        saveMenuToRegistry(merged.shortCode, merged);
+      }
+
+      if (googleReviewsTimerRef.current) {
+        window.clearTimeout(googleReviewsTimerRef.current);
+        googleReviewsTimerRef.current = null;
+      }
+
+      if (immediate) {
+        await apiSaveMenu(merged);
+      } else {
+        googleReviewsTimerRef.current = window.setTimeout(() => {
+          void apiSaveMenu(merged);
+        }, 350);
+      }
+    },
+    [clients, draftMenu]
+  );
+
   // STRICT CUSTOMER VIEW MODE: triggered on #/m/code (or ?m=code / /m/code)
   const customerMenu = useMemo(() => {
     if (!customerShortCode) return null;
@@ -965,6 +1027,7 @@ export default function App() {
           onSaveTemplateSettings={handleSaveTemplateSettings}
           onApplyPaletteToClient={handleApplyPaletteToClient}
           onApplyCustomColorsToClient={handleApplyCustomColorsToClient}
+          onSaveClientGoogleReviews={handleSaveClientGoogleReviews}
           onBackupRestored={handleReloadAfterBackupRestore}
           onUpdateOwnerPassword={(pw) => apiUpdateAdminPassword(pw)}
           onLockOwner={handleLockOwner}
@@ -1058,6 +1121,13 @@ export default function App() {
             handleChangeClientMenuStatus(
               activeClientId || draftMenu.id || draftMenu.shortCode || '',
               nextStatus
+            )
+          }
+          onSaveGoogleReviews={(patch, immediate) =>
+            handleSaveClientGoogleReviews(
+              activeClientId || draftMenu.id || draftMenu.shortCode || '',
+              patch,
+              immediate
             )
           }
         />

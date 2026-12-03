@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  BarChart3,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -34,9 +35,11 @@ import {
   Tag,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   GalleryPhoto,
+  GoogleReviewSlot,
   Language,
   MenuBranch,
   MenuCategory,
@@ -81,6 +84,12 @@ import {
   uploadHeroVideoToCloudinary,
 } from '../utils/heroVideoStorage';
 import { LanguageSwitch } from './LanguageSwitch';
+import { apiTranslateMenuText } from '../utils/apiClient';
+import {
+  GoogleReviewsManager,
+  normalizeGoogleReviewSlots,
+} from './GoogleReviewsManager';
+import { MenuAnalyticsPanel } from './MenuAnalyticsPanel';
 
 interface ControlPanelProps {
   menu: MenuData;
@@ -106,6 +115,14 @@ interface ControlPanelProps {
   onSaveMenuStatus: (
     nextStatus: MenuStatus
   ) => Promise<{ ok: boolean; error?: string }>;
+  onSaveGoogleReviews?: (
+    patch: {
+      googleReviewsEnabled?: boolean;
+      googleMapsReviewLinks?: string[];
+      googleReviewSlots?: GoogleReviewSlot[];
+    },
+    immediate?: boolean
+  ) => Promise<void> | void;
 }
 
 const READY_WELCOME_PHRASES = {
@@ -139,6 +156,7 @@ export function ControlPanel({
   onOpenDesignCustomizer,
   onGenerateQr,
   onSaveMenuStatus,
+  onSaveGoogleReviews,
 }: ControlPanelProps) {
   const copy = getCopy(lang);
   const isRtl = lang === 'ar';
@@ -174,6 +192,27 @@ export function ControlPanel({
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [galleryPage, setGalleryPage] = useState(0);
   const [uploadingSlot, setUploadingSlot] = useState<number | null>(null);
+
+  // Analytics & 10-slot Google Reviews modal + AI Translation state
+  const [analyticsOpen, setAnalyticsOpen] = useState(true);
+  const [reviewsModalOpen, setReviewsModalOpen] = useState(false);
+  const [reviewsSaving, setReviewsSaving] = useState(false);
+  const [reviewsSavedAt, setReviewsSavedAt] = useState<number | null>(null);
+  const [translatingKey, setTranslatingKey] = useState<string | null>(null);
+  const [translationSuggestions, setTranslationSuggestions] = useState<
+    Record<
+      string,
+      {
+        targetField: 'nameAr' | 'nameEn' | 'descAr' | 'descEn';
+        text: string;
+      }
+    >
+  >({});
+  const [translationError, setTranslationError] = useState<{
+    itemId: string;
+    message: string;
+  } | null>(null);
+  const translateTimersRef = useRef<Record<string, number>>({});
 
   // Menu Status (Single Source of Truth)
   const currentMenuStatus = resolveMenuStatus(menu);
@@ -627,6 +666,95 @@ export function ControlPanel({
     }));
   };
 
+  const triggerAiTranslate = async (
+    catId: string,
+    item: MenuItem,
+    sourceField: 'nameAr' | 'nameEn' | 'descAr' | 'descEn',
+    overrideText?: string,
+    forceApply?: boolean
+  ) => {
+    const rawText = (overrideText ?? item[sourceField] ?? '').trim();
+    if (!rawText) return;
+
+    const sourceLang: Language =
+      sourceField === 'nameAr' || sourceField === 'descAr' ? 'ar' : 'en';
+    const targetLang: Language = sourceLang === 'ar' ? 'en' : 'ar';
+    const targetField: 'nameAr' | 'nameEn' | 'descAr' | 'descEn' =
+      sourceField === 'nameAr'
+        ? 'nameEn'
+        : sourceField === 'nameEn'
+          ? 'nameAr'
+          : sourceField === 'descAr'
+            ? 'descEn'
+            : 'descAr';
+    const fieldType: 'name' | 'description' =
+      sourceField === 'descAr' || sourceField === 'descEn' ? 'description' : 'name';
+
+    const fieldKey = `${item.id}:${sourceField}`;
+    setTranslatingKey(fieldKey);
+    setTranslationError((prev) => (prev?.itemId === item.id ? null : prev));
+
+    try {
+      const res = await apiTranslateMenuText({
+        text: rawText,
+        sourceLang,
+        targetLang,
+        fieldType,
+      });
+      if (!res.ok || !res.translatedText) {
+        if (forceApply) {
+          setTranslationError({
+            itemId: item.id,
+            message:
+              res.error ||
+              (isRtl ? 'تعذر الترجمة التلقائية حالياً' : 'Auto-translation failed'),
+          });
+        }
+        return;
+      }
+
+      const translated =
+        fieldType === 'description'
+          ? res.translatedText.slice(0, 100)
+          : res.translatedText;
+      const currentTarget = (item[targetField] || '').trim();
+
+      if (forceApply || !currentTarget) {
+        handleUpdateItem(catId, item.id, { [targetField]: translated });
+        setTranslationSuggestions((prev) => {
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+      } else if (currentTarget !== translated) {
+        setTranslationSuggestions((prev) => ({
+          ...prev,
+          [item.id]: { targetField, text: translated },
+        }));
+      }
+    } finally {
+      setTranslatingKey((prev) => (prev === fieldKey ? null : prev));
+    }
+  };
+
+  const scheduleAutoTranslate = (
+    catId: string,
+    item: MenuItem,
+    sourceField: 'nameAr' | 'nameEn' | 'descAr' | 'descEn',
+    newValue: string
+  ) => {
+    if (!(showArFields && showEnFields)) return;
+    const timerKey = `${item.id}:${sourceField}`;
+    if (translateTimersRef.current[timerKey]) {
+      window.clearTimeout(translateTimersRef.current[timerKey]);
+    }
+    const trimmed = newValue.trim();
+    if (trimmed.length < 2) return;
+    translateTimersRef.current[timerKey] = window.setTimeout(() => {
+      void triggerAiTranslate(catId, item, sourceField, trimmed, false);
+    }, 900);
+  };
+
   const handleDeleteItem = (catId: string, itemId: string) => {
     onChangeMenu((prev) => ({
       ...prev,
@@ -966,6 +1094,54 @@ export function ControlPanel({
               <span>{menuStatusToast.text}</span>
             </div>
           )}
+        </section>
+
+        {/* Dish Analytics & Menu Views Visual Chart */}
+        <section className="rounded-2xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setAnalyticsOpen((prev) => !prev)}
+            className="w-full px-4 py-3 flex items-center justify-between gap-2 bg-white border-b border-slate-100 cursor-pointer"
+          >
+            <div className="flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-slate-900 shrink-0" />
+              <span className="text-sm font-extrabold text-slate-900">
+                {isRtl ? 'تحليلات المنيو والأصناف' : 'Menu & Dish Analytics'}
+              </span>
+            </div>
+            {analyticsOpen ? (
+              <ChevronUp className="w-4 h-4 text-slate-500" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-500" />
+            )}
+          </button>
+          {analyticsOpen && (
+            <div className="p-3">
+              <MenuAnalyticsPanel menu={menu} lang={lang} />
+            </div>
+          )}
+        </section>
+
+        {/* 10-Slot Free Google Reviews Quick Launcher */}
+        <section className="rounded-2xl border border-amber-200 bg-amber-50/60 p-3.5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-slate-900 font-extrabold text-sm">
+              <Star className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" />
+              <span>{isRtl ? 'تقييمات جوجل مابس' : 'Google Maps Reviews'}</span>
+            </div>
+            <p className="text-[11px] font-semibold text-slate-600 mt-0.5">
+              {isRtl
+                ? `مفعل حالياً: ${normalizeGoogleReviewSlots(menu.googleReviewSlots).filter((s) => s.enabled && s.customerName.trim() && s.reviewText.trim()).length} / 10 (مجاني بدون API)`
+                : `Active: ${normalizeGoogleReviewSlots(menu.googleReviewSlots).filter((s) => s.enabled && s.customerName.trim() && s.reviewText.trim()).length} / 10 (Free, No API)`}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReviewsModalOpen(true)}
+            className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            {isRtl ? 'تعديل التقييمات (10)' : 'Manage (10 Slots)'}
+          </button>
         </section>
 
         {/* FEATURE 7: Menu Language Mode (Admin Controlled: Arabic Only / English Only / Both) */}
@@ -1652,11 +1828,6 @@ export function ControlPanel({
                       : menu.subtitleEn || menu.subtitleAr}
                   </p>
                 )}
-
-                <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/50 border border-white/25 text-[10px] font-extrabold text-white relative z-10">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                  <span>OPEN</span>
-                </div>
               </div>
             </div>
           </div>
@@ -2950,97 +3121,230 @@ export function ControlPanel({
                                 </div>
                               )}
 
-                              <div
-                                className={`grid ${
-                                  showArFields && showEnFields
-                                    ? 'grid-cols-2'
-                                    : 'grid-cols-1'
-                                } gap-2`}
-                              >
-                                {showArFields && (
-                                  <input
-                                    type="text"
-                                    dir="rtl"
-                                    value={item.nameAr}
-                                    onChange={(e) =>
-                                      handleUpdateItem(cat.id, item.id, {
-                                        nameAr: e.target.value,
-                                      })
-                                    }
-                                    placeholder={copy.itemNameAr}
-                                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-ar focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
-                                  />
-                                )}
-                                {showEnFields && (
-                                  <input
-                                    type="text"
-                                    dir="ltr"
-                                    value={item.nameEn}
-                                    onChange={(e) =>
-                                      handleUpdateItem(cat.id, item.id, {
-                                        nameEn: e.target.value,
-                                      })
-                                    }
-                                    placeholder={copy.itemNameEn}
-                                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-en focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
-                                  />
-                                )}
-                              </div>
-
-                              {/* Optional Description Fields with 0 / 100 character counters */}
-                              <div
-                                className={`grid grid-cols-1 ${
-                                  showArFields && showEnFields ? 'sm:grid-cols-2' : ''
-                                } gap-2`}
-                              >
-                                {showArFields && (
-                                  <div>
-                                    <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 mb-0.5">
-                                      <span>{copy.itemDescAr}</span>
-                                      <span className="tabular-nums">
-                                        {(item.descAr || '').length} / 100
-                                      </span>
-                                    </div>
-                                    <textarea
-                                      rows={2}
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[10px] font-bold text-slate-500">
+                                    {isRtl ? 'اسم الصنف (ترجمة ذكية تلقائية)' : 'Item Name (AI Bilingual)'}
+                                  </span>
+                                  {showArFields && showEnFields && (
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        translatingKey === `${item.id}:nameAr` ||
+                                        translatingKey === `${item.id}:nameEn`
+                                      }
+                                      onClick={() => {
+                                        const sourceField =
+                                          (item.nameAr || '').trim() ? 'nameAr' : 'nameEn';
+                                        void triggerAiTranslate(
+                                          cat.id,
+                                          item,
+                                          sourceField,
+                                          item[sourceField],
+                                          true
+                                        );
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-bold cursor-pointer disabled:opacity-60"
+                                    >
+                                      {translatingKey === `${item.id}:nameAr` ||
+                                      translatingKey === `${item.id}:nameEn` ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Sparkles className="w-3 h-3" />
+                                      )}
+                                      <span>{isRtl ? 'ترجمة الاسم بالـ AI' : 'AI Translate Name'}</span>
+                                    </button>
+                                  )}
+                                </div>
+                                <div
+                                  className={`grid ${
+                                    showArFields && showEnFields
+                                      ? 'grid-cols-2'
+                                      : 'grid-cols-1'
+                                  } gap-2`}
+                                >
+                                  {showArFields && (
+                                    <input
+                                      type="text"
                                       dir="rtl"
-                                      maxLength={100}
-                                      value={item.descAr || ''}
-                                      onChange={(e) =>
+                                      value={item.nameAr}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
                                         handleUpdateItem(cat.id, item.id, {
-                                          descAr: e.target.value.slice(0, 100),
-                                        })
-                                      }
-                                      placeholder={copy.itemDescArPlaceholder}
-                                      className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-ar resize-none focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
+                                          nameAr: val,
+                                        });
+                                        scheduleAutoTranslate(cat.id, item, 'nameAr', val);
+                                      }}
+                                      onBlur={() => {
+                                        if (showEnFields && !(item.nameEn || '').trim() && item.nameAr.trim()) {
+                                          void triggerAiTranslate(cat.id, item, 'nameAr', item.nameAr, true);
+                                        }
+                                      }}
+                                      placeholder={copy.itemNameAr}
+                                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-ar focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
                                     />
-                                  </div>
-                                )}
-
-                                {showEnFields && (
-                                  <div>
-                                    <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 mb-0.5">
-                                      <span>{copy.itemDescEn}</span>
-                                      <span className="tabular-nums">
-                                        {(item.descEn || '').length} / 100
-                                      </span>
-                                    </div>
-                                    <textarea
-                                      rows={2}
+                                  )}
+                                  {showEnFields && (
+                                    <input
+                                      type="text"
                                       dir="ltr"
-                                      maxLength={100}
-                                      value={item.descEn || ''}
-                                      onChange={(e) =>
+                                      value={item.nameEn}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
                                         handleUpdateItem(cat.id, item.id, {
-                                          descEn: e.target.value.slice(0, 100),
-                                        })
-                                      }
-                                      placeholder={copy.itemDescEnPlaceholder}
-                                      className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-en resize-none focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
+                                          nameEn: val,
+                                        });
+                                        scheduleAutoTranslate(cat.id, item, 'nameEn', val);
+                                      }}
+                                      onBlur={() => {
+                                        if (showArFields && !(item.nameAr || '').trim() && item.nameEn.trim()) {
+                                          void triggerAiTranslate(cat.id, item, 'nameEn', item.nameEn, true);
+                                        }
+                                      }}
+                                      placeholder={copy.itemNameEn}
+                                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-en focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
                                     />
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Optional Description Fields with 0 / 100 character counters + AI translate */}
+                              <div className="space-y-1.5">
+                                {showArFields && showEnFields && (
+                                  <div className="flex items-center justify-end">
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        translatingKey === `${item.id}:descAr` ||
+                                        translatingKey === `${item.id}:descEn`
+                                      }
+                                      onClick={() => {
+                                        const sourceField =
+                                          (item.descAr || '').trim() ? 'descAr' : 'descEn';
+                                        void triggerAiTranslate(
+                                          cat.id,
+                                          item,
+                                          sourceField,
+                                          item[sourceField] || '',
+                                          true
+                                        );
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-bold cursor-pointer disabled:opacity-60"
+                                    >
+                                      {translatingKey === `${item.id}:descAr` ||
+                                      translatingKey === `${item.id}:descEn` ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Sparkles className="w-3 h-3" />
+                                      )}
+                                      <span>{isRtl ? 'ترجمة الوصف بالـ AI' : 'AI Translate Desc'}</span>
+                                    </button>
                                   </div>
                                 )}
+                                <div
+                                  className={`grid grid-cols-1 ${
+                                    showArFields && showEnFields ? 'sm:grid-cols-2' : ''
+                                  } gap-2`}
+                                >
+                                  {showArFields && (
+                                    <div>
+                                      <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 mb-0.5">
+                                        <span>{copy.itemDescAr}</span>
+                                        <span className="tabular-nums">
+                                          {(item.descAr || '').length} / 100
+                                        </span>
+                                      </div>
+                                      <textarea
+                                        rows={2}
+                                        dir="rtl"
+                                        maxLength={100}
+                                        value={item.descAr || ''}
+                                        onChange={(e) => {
+                                          const val = e.target.value.slice(0, 100);
+                                          handleUpdateItem(cat.id, item.id, {
+                                            descAr: val,
+                                          });
+                                          scheduleAutoTranslate(cat.id, item, 'descAr', val);
+                                        }}
+                                        onBlur={() => {
+                                          if (showEnFields && !(item.descEn || '').trim() && (item.descAr || '').trim()) {
+                                            void triggerAiTranslate(cat.id, item, 'descAr', item.descAr, true);
+                                          }
+                                        }}
+                                        placeholder={copy.itemDescArPlaceholder}
+                                        className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-ar resize-none focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
+                                      />
+                                    </div>
+                                  )}
+
+                                  {showEnFields && (
+                                    <div>
+                                      <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 mb-0.5">
+                                        <span>{copy.itemDescEn}</span>
+                                        <span className="tabular-nums">
+                                          {(item.descEn || '').length} / 100
+                                        </span>
+                                      </div>
+                                      <textarea
+                                        rows={2}
+                                        dir="ltr"
+                                        maxLength={100}
+                                        value={item.descEn || ''}
+                                        onChange={(e) => {
+                                          const val = e.target.value.slice(0, 100);
+                                          handleUpdateItem(cat.id, item.id, {
+                                            descEn: val,
+                                          });
+                                          scheduleAutoTranslate(cat.id, item, 'descEn', val);
+                                        }}
+                                        onBlur={() => {
+                                          if (showArFields && !(item.descAr || '').trim() && (item.descEn || '').trim()) {
+                                            void triggerAiTranslate(cat.id, item, 'descEn', item.descEn, true);
+                                          }
+                                        }}
+                                        placeholder={copy.itemDescEnPlaceholder}
+                                        className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-en resize-none focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
                               </div>
+
+                              {translationSuggestions[item.id] && (
+                                <div className="px-2.5 py-2 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-[11px]">
+                                  <div className="min-w-0">
+                                    <span className="font-bold text-amber-900">
+                                      {isRtl ? 'اقتراح AI: ' : 'AI Suggestion: '}
+                                    </span>
+                                    <span className="text-amber-800 break-words">
+                                      {translationSuggestions[item.id].text}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const sug = translationSuggestions[item.id];
+                                      handleUpdateItem(cat.id, item.id, {
+                                        [sug.targetField]: sug.text,
+                                      });
+                                      setTranslationSuggestions((prev) => {
+                                        const next = { ...prev };
+                                        delete next[item.id];
+                                        return next;
+                                      });
+                                    }}
+                                    className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold shrink-0 cursor-pointer"
+                                  >
+                                    {isRtl ? 'تطبيق' : 'Apply'}
+                                  </button>
+                                </div>
+                              )}
+
+                              {translationError?.itemId === item.id && (
+                                <p className="text-[11px] font-semibold text-red-600">
+                                  {translationError.message}
+                                </p>
+                              )}
 
                               <div className="flex flex-wrap items-center gap-3">
                                 <div className="flex items-center gap-2">
@@ -3500,6 +3804,55 @@ export function ControlPanel({
           {copy.autoSavedHint}
         </p>
       </div>
+
+      {/* 10-Slot Google Reviews Modal */}
+      {reviewsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/65 backdrop-blur-xs"
+          onClick={() => setReviewsModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[92vh] rounded-2xl bg-slate-50 shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2">
+                <Star className="w-5 h-5 text-amber-500 fill-amber-400 shrink-0" />
+                <span className="text-sm sm:text-base font-extrabold text-slate-900">
+                  {isRtl ? 'تقييمات جوجل مابس (10 خانات)' : 'Google Maps Reviews (10 Slots)'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewsModalOpen(false)}
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+              <GoogleReviewsManager
+                menu={menu}
+                lang={lang}
+                saving={reviewsSaving}
+                savedAt={reviewsSavedAt}
+                onUpdateReviews={async (patch, immediate) => {
+                  onChangeMenu((prev) => ({ ...prev, ...patch }));
+                  if (onSaveGoogleReviews) {
+                    if (immediate) setReviewsSaving(true);
+                    try {
+                      await onSaveGoogleReviews(patch, immediate);
+                      setReviewsSavedAt(Date.now());
+                    } finally {
+                      if (immediate) setReviewsSaving(false);
+                    }
+                  }
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

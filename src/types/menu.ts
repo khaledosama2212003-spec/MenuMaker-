@@ -188,6 +188,30 @@ export interface MenuCategory {
   items: MenuItem[];
 }
 
+export interface GoogleReviewSlot {
+  slot: number; // 1 to 10
+  enabled: boolean; // Default: false
+  customerName: string;
+  rating: number; // 1 to 5, Default: 5
+  reviewText: string;
+}
+
+export interface MenuItemAnalyticsStat {
+  itemId: string;
+  nameAr: string;
+  nameEn: string;
+  clicks: number;
+}
+
+export interface MenuAnalyticsSummary {
+  menuKey: string;
+  totalViews: number;
+  totalItemClicks: number;
+  itemClicks: Record<string, MenuItemAnalyticsStat>;
+  dailyViews: Record<string, number>;
+  updatedAt?: string;
+}
+
 export interface MenuData {
   id?: string;
   shortCode?: string;
@@ -215,6 +239,11 @@ export interface MenuData {
 
   // Up to 20 Branches (All Optional)
   branches?: MenuBranch[];
+
+  // Google Reviews (100% Free Manual 10-Slot System — No API Key)
+  googleReviewsEnabled?: boolean;
+  googleMapsReviewLinks?: string[]; // Up to 3 branch links
+  googleReviewSlots?: GoogleReviewSlot[]; // Exactly 10 slots (1..10)
 
   // Welcome Phrase under Logo
   welcomeAr?: string;

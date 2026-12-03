@@ -1,4 +1,5 @@
 import express from 'express';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   authenticateAdminPassword,
   getAdminAuthStatus,
@@ -16,11 +17,13 @@ import {
   dbDeleteImageAndCloudinary,
   dbGetAllTemplateSettings,
   dbGetHealth,
+  dbGetMenuAnalytics,
   dbGetMenuByShortCode,
   dbListMenus,
   dbPermanentDeleteMenu,
   dbRestoreMenu,
   dbSaveTemplateSettings,
+  dbTrackMenuAnalyticsEvent,
   dbTrashMenus,
   dbUpdateMenuStatus,
   dbUpsertMenu,
@@ -295,6 +298,133 @@ export function createApiRouter() {
       res.json({ ok: true, settings: saved });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to save template settings' });
+    }
+  });
+
+  // Public Menu Analytics Tracking + Admin Analytics Readout
+  router.post('/analytics/:code/view', async (req, res) => {
+    try {
+      const code = String(req.params.code || '').trim();
+      if (!code) {
+        return res.status(400).json({ error: 'Menu code is required' });
+      }
+      const summary = await dbTrackMenuAnalyticsEvent(code, { type: 'view' });
+      return res.json({ ok: true, summary });
+    } catch (err: any) {
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Failed to track view' });
+    }
+  });
+
+  router.post('/analytics/:code/item-click', async (req, res) => {
+    try {
+      const code = String(req.params.code || '').trim();
+      const itemId = String(req.body?.itemId || '').trim();
+      if (!code || !itemId) {
+        return res
+          .status(400)
+          .json({ error: 'Menu code and itemId are required' });
+      }
+      const summary = await dbTrackMenuAnalyticsEvent(code, {
+        type: 'item_click',
+        itemId,
+        nameAr: typeof req.body?.nameAr === 'string' ? req.body.nameAr : '',
+        nameEn: typeof req.body?.nameEn === 'string' ? req.body.nameEn : '',
+      });
+      return res.json({ ok: true, summary });
+    } catch (err: any) {
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Failed to track click' });
+    }
+  });
+
+  router.get('/analytics/:code', requireAdminAuth, async (req, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const code = String(req.params.code || '').trim();
+      if (!code) {
+        return res.status(400).json({ error: 'Menu code is required' });
+      }
+      const summary = await dbGetMenuAnalytics(code);
+      return res.json({ ok: true, summary });
+    } catch (err: any) {
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Failed to load analytics' });
+    }
+  });
+
+  // Server-Side Gemini AI Translation Route (Menu Items AR <-> EN)
+  router.post('/ai/translate', requireAdminAuth, async (req, res) => {
+    try {
+      const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+      if (!apiKey) {
+        return res.status(503).json({
+          ok: false,
+          error: 'GEMINI_API_KEY is not configured on the server.',
+        });
+      }
+
+      const text = String(req.body?.text || '').trim();
+      const sourceLang = req.body?.sourceLang === 'en' ? 'en' : 'ar';
+      const targetLang = req.body?.targetLang === 'ar' ? 'ar' : 'en';
+      const fieldType =
+        req.body?.fieldType === 'description' ? 'dish description' : 'dish name';
+
+      if (!text) {
+        return res.status(400).json({ ok: false, error: 'Text is required' });
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+
+      const fromName = sourceLang === 'ar' ? 'Arabic' : 'English';
+      const toName = targetLang === 'ar' ? 'Arabic' : 'English';
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Translate this restaurant menu ${fieldType} from ${fromName} to natural, appetizing ${toName}. Keep it concise (if description, <= 95 characters). Input: "${text}"`,
+        config: {
+          systemInstruction:
+            'You are an expert bilingual Arabic/English culinary menu translator for restaurants. Return only the clean translated text in JSON.',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              translatedText: {
+                type: Type.STRING,
+                description: `Natural ${toName} translation of the restaurant menu ${fieldType}.`,
+              },
+            },
+            required: ['translatedText'],
+          },
+        },
+      });
+
+      const rawJson = (response.text || '{}').trim();
+      const parsed = JSON.parse(rawJson) as { translatedText?: string };
+      const translatedText = (parsed.translatedText || '').trim();
+      if (!translatedText) {
+        return res.status(502).json({
+          ok: false,
+          error: 'AI returned an empty translation',
+        });
+      }
+      return res.json({ ok: true, translatedText });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        error: err?.message || 'AI translation failed',
+      });
     }
   });
 

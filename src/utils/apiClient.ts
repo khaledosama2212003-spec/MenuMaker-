@@ -1,4 +1,10 @@
-import { MenuData, MenuStatus, TemplateSettings, TrashedMenuItem } from '../types/menu';
+import {
+  MenuAnalyticsSummary,
+  MenuData,
+  MenuStatus,
+  TemplateSettings,
+  TrashedMenuItem,
+} from '../types/menu';
 
 // Admin session token held strictly in JS memory (never in localStorage or sessionStorage)
 let adminSessionToken: string | null = null;
@@ -394,3 +400,84 @@ export async function apiSaveTemplateSettings(
     return null;
   }
 }
+
+export async function apiTrackMenuView(code: string): Promise<void> {
+  if (!code) return;
+  try {
+    await fetch(`/api/analytics/${encodeURIComponent(code)}/view`, {
+      method: 'POST',
+      keepalive: true,
+    });
+  } catch {
+    // Non-blocking analytics
+  }
+}
+
+export async function apiTrackItemClick(
+  code: string,
+  item: { itemId: string; nameAr?: string; nameEn?: string }
+): Promise<void> {
+  if (!code || !item.itemId) return;
+  try {
+    await fetch(`/api/analytics/${encodeURIComponent(code)}/item-click`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify(item),
+    });
+  } catch {
+    // Non-blocking analytics
+  }
+}
+
+export async function apiFetchMenuAnalytics(
+  code: string
+): Promise<MenuAnalyticsSummary | null> {
+  if (!code) return null;
+  try {
+    const res = await fetch(
+      `/api/analytics/${encodeURIComponent(code)}?_t=${Date.now()}`,
+      {
+        cache: 'no-store',
+        headers: getAdminAuthHeaders(),
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    return (data.summary || null) as MenuAnalyticsSummary | null;
+  } catch {
+    return null;
+  }
+}
+
+export async function apiTranslateMenuText(params: {
+  text: string;
+  sourceLang: 'ar' | 'en';
+  targetLang: 'ar' | 'en';
+  fieldType: 'name' | 'description';
+}): Promise<{ ok: boolean; translatedText?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/ai/translate', {
+      method: 'POST',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) {
+      return {
+        ok: false,
+        error: data?.error || 'Translation request failed',
+      };
+    }
+    return {
+      ok: true,
+      translatedText: String(data.translatedText || ''),
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Network error calling translation API',
+    };
+  }
+}
+

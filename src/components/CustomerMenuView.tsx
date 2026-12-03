@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowDown,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -8,6 +7,7 @@ import {
   Copy,
   Download,
   Facebook,
+  Globe,
   Instagram,
   MapPin,
   MessageCircle,
@@ -60,7 +60,8 @@ import {
   resolveRestaurantVideoKey,
 } from '../utils/heroVideoStorage';
 import { useMenuPWA } from '../utils/menuPwa';
-import { LanguageSwitch } from './LanguageSwitch';
+import { apiTrackItemClick, apiTrackMenuView } from '../utils/apiClient';
+import { normalizeGoogleReviewSlots } from './GoogleReviewsManager';
 
 interface CustomerMenuViewProps {
   menu: MenuData;
@@ -75,7 +76,6 @@ const CUSTOMER_LABELS = {
   ar: {
     chooseColor: 'اختار اللون',
     all: 'الكل',
-    viewMenu: 'شوف المنيو',
     bestSeller: 'الأكثر مبيعا',
     bestSellersSection: 'الأكثر مبيعا',
     offersSection: 'العروض والخصومات',
@@ -113,7 +113,6 @@ const CUSTOMER_LABELS = {
   en: {
     chooseColor: 'Choose Color',
     all: 'All',
-    viewMenu: 'View Menu',
     bestSeller: 'Best Seller',
     bestSellersSection: 'Best Sellers',
     offersSection: 'Special Offers',
@@ -159,6 +158,33 @@ function TikTokIcon({ className }: { className?: string }) {
       aria-hidden="true"
     >
       <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1v-3.5a6.37 6.37 0 0 0-.79-.05A6.34 6.34 0 0 0 3.15 15a6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.34-6.34V8.87a8.16 8.16 0 0 0 4.76 1.52v-3.4a4.85 4.85 0 0 1-1-.3Z" />
+    </svg>
+  );
+}
+
+function GoogleGIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className={className || 'w-4 h-4'}
+      aria-hidden="true"
+    >
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.3 0 6.08-1.09 8.105-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.225 1.18-3.25 0-6.01-2.19-6.995-5.14H1.01v3.14C3.05 21.21 7.24 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.005 14.03A7.2 7.2 0 0 1 4.62 12c0-.71.13-1.4.385-2.03V6.83H1.01A11.98 11.98 0 0 0 0 12c0 1.94.465 3.77 1.01 5.17l3.995-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.075 1.19 15.3 0 12 0 7.24 0 3.05 2.79 1.01 6.83l3.995 3.14C5.99 6.94 8.75 4.75 12 4.75Z"
+      />
     </svg>
   );
 }
@@ -349,7 +375,12 @@ function ActiveCustomerMenuView({
   const [showIosInstallModal, setShowIosInstallModal] = useState(false);
   const [showDesktopInstallModal, setShowDesktopInstallModal] = useState(false);
 
-  const isPreviewMode = shortCode.startsWith('preview-');
+  const isPreviewMode =
+    shortCode.startsWith('preview-') ||
+    shortCode.startsWith('selective-live-') ||
+    shortCode.startsWith('palette-live-') ||
+    shortCode.startsWith('tpl-') ||
+    Boolean(customSettingsOverride);
   const {
     isInstalled: pwaInstalled,
     isIOS,
@@ -362,6 +393,29 @@ function ActiveCustomerMenuView({
   const colorDropdownRef = useRef<HTMLDivElement>(null);
   const categoriesAnchorRef = useRef<HTMLDivElement>(null);
   const galleryScrollRef = useRef<HTMLDivElement>(null);
+  const viewTrackedKeyRef = useRef<string>('');
+
+  const analyticsMenuKey = menu.shortCode || menu.id || shortCode;
+
+  useEffect(() => {
+    if (isPreviewMode || !analyticsMenuKey) return;
+    if (viewTrackedKeyRef.current === analyticsMenuKey) return;
+    viewTrackedKeyRef.current = analyticsMenuKey;
+    void apiTrackMenuView(analyticsMenuKey);
+  }, [isPreviewMode, analyticsMenuKey]);
+
+  const handleDishCardClick = (item: {
+    id: string;
+    nameAr: string;
+    nameEn: string;
+  }) => {
+    if (isPreviewMode || !analyticsMenuKey) return;
+    void apiTrackItemClick(analyticsMenuKey, {
+      itemId: item.id,
+      nameAr: item.nameAr,
+      nameEn: item.nameEn,
+    });
+  };
 
   useEffect(() => {
     if (!highlightedPart || !rootPreviewRef.current) return;
@@ -589,8 +643,13 @@ function ActiveCustomerMenuView({
     Math.max(0, branches.length - 1)
   );
   const activeBranch = branches[safeBranchIdx];
-  const branchesWithReviews = branches.filter((b) =>
-    Boolean((b.googleReviewsUrl || '').trim())
+  const activeGoogleReviewSlots = normalizeGoogleReviewSlots(
+    menu.googleReviewSlots
+  ).filter(
+    (slot) =>
+      slot.enabled &&
+      slot.customerName.trim().length > 0 &&
+      slot.reviewText.trim().length > 0
   );
 
   const extraCallNumbers = [menu.phone2, menu.phone3, menu.phone4]
@@ -795,98 +854,71 @@ function ActiveCustomerMenuView({
               </p>
             )}
 
-            {/* OPEN Badge (green dot + OPEN) */}
-            <div className="mt-3 inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-black/50 backdrop-blur-sm border border-white/25 text-xs font-extrabold tracking-wider text-white shadow-md relative z-10">
-              <span
-                className={`w-2.5 h-2.5 rounded-full ${
-                  openStatus === false ? 'bg-red-400' : 'bg-emerald-400'
-                }`}
-              />
-              <span>{openStatus === false ? 'CLOSED' : 'OPEN'}</span>
-            </div>
-
-            {/* Optional Language Switch & Color Choice */}
-            {(showLangToggle || allowColorChoice) && (
+            {/* Optional Customer Color Choice */}
+            {allowColorChoice && (
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5 relative z-10">
-                {showLangToggle && (
-                  <LanguageSwitch
-                    lang={effectiveLang}
-                    onChange={onChangeLang}
-                    variant="themed"
-                    themedBg={theme.surfaceElevated}
-                    themedActiveBg={theme.accentBg}
-                    themedActiveText={theme.accentText}
-                    themedInactiveText={
-                      optimizedHeroBg ? '#FFFFFF' : theme.textSecondary
-                    }
-                    themedBorder={theme.borderColor}
-                  />
-                )}
+                <div className="relative" ref={colorDropdownRef}>
+                  <button
+                    type="button"
+                    onClick={() => setColorMenuOpen((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
+                    style={{
+                      backgroundColor: theme.surfaceBg,
+                      borderColor: theme.borderColor,
+                      color: theme.textPrimary,
+                    }}
+                  >
+                    <Palette
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: theme.accentBg }}
+                    />
+                    <span>{labels.chooseColor}</span>
+                  </button>
 
-                {allowColorChoice && (
-                  <div className="relative" ref={colorDropdownRef}>
-                    <button
-                      type="button"
-                      onClick={() => setColorMenuOpen((v) => !v)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
+                  {colorMenuOpen && (
+                    <div
+                      className={`absolute top-full mt-2 ${
+                        isRtl ? 'left-0' : 'right-0'
+                      } w-52 rounded-2xl border shadow-2xl p-2 z-40 space-y-1`}
                       style={{
                         backgroundColor: theme.surfaceBg,
                         borderColor: theme.borderColor,
-                        color: theme.textPrimary,
                       }}
                     >
-                      <Palette
-                        className="w-4 h-4 shrink-0"
-                        style={{ color: theme.accentBg }}
-                      />
-                      <span>{labels.chooseColor}</span>
-                    </button>
-
-                    {colorMenuOpen && (
-                      <div
-                        className={`absolute top-full mt-2 ${
-                          isRtl ? 'left-0' : 'right-0'
-                        } w-52 rounded-2xl border shadow-2xl p-2 z-40 space-y-1`}
-                        style={{
-                          backgroundColor: theme.surfaceBg,
-                          borderColor: theme.borderColor,
-                        }}
-                      >
-                        {CUSTOMER_THEME_IDS.map((cid) => {
-                          const cTheme = MENU_THEMES[cid];
-                          const active = selectedTheme === cid;
-                          return (
-                            <button
-                              key={cid}
-                              type="button"
-                              onClick={() => handleChooseColor(cid)}
-                              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                              style={{
-                                backgroundColor: active
-                                  ? `${theme.accentBg}22`
-                                  : 'transparent',
-                                color: theme.textPrimary,
-                              }}
+                      {CUSTOMER_THEME_IDS.map((cid) => {
+                        const cTheme = MENU_THEMES[cid];
+                        const active = selectedTheme === cid;
+                        return (
+                          <button
+                            key={cid}
+                            type="button"
+                            onClick={() => handleChooseColor(cid)}
+                            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                            style={{
+                              backgroundColor: active
+                                ? `${theme.accentBg}22`
+                                : 'transparent',
+                              color: theme.textPrimary,
+                            }}
+                          >
+                            <span
+                              className="w-5 h-5 rounded-full border border-black/20 shrink-0 flex items-center justify-center"
+                              style={{ backgroundColor: cTheme.swatchPrimary }}
                             >
                               <span
-                                className="w-5 h-5 rounded-full border border-black/20 shrink-0 flex items-center justify-center"
-                                style={{ backgroundColor: cTheme.swatchPrimary }}
-                              >
-                                <span
-                                  className="w-2.5 h-2.5 rounded-full"
-                                  style={{ backgroundColor: cTheme.swatchSecondary }}
-                                />
-                              </span>
-                              <span className="truncate">
-                                {isRtl ? cTheme.labelAr : cTheme.labelEn}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
+                                className="w-2.5 h-2.5 rounded-full"
+                                style={{ backgroundColor: cTheme.swatchSecondary }}
+                              />
+                            </span>
+                            <span className="truncate">
+                              {isRtl ? cTheme.labelAr : cTheme.labelEn}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -954,25 +986,6 @@ function ActiveCustomerMenuView({
                 )}
               </div>
             )}
-
-            <button
-              type="button"
-              onClick={() =>
-                categoriesAnchorRef.current?.scrollIntoView({
-                  behavior: 'smooth',
-                  block: 'start',
-                })
-              }
-              className="mt-6 inline-flex items-center gap-2 px-6 py-3 font-bold text-sm shadow-sm transition-transform active:scale-95 cursor-pointer whitespace-nowrap relative z-10"
-              style={{
-                borderRadius: `${Math.min(18, Math.max(4, theme.cardRadiusPx))}px`,
-                backgroundColor: theme.buttonBg,
-                color: theme.buttonText,
-              }}
-            >
-              <span>{labels.viewMenu}</span>
-              <ArrowDown className="w-4 h-4 shrink-0" />
-            </button>
           </header>
         );
 
@@ -1005,7 +1018,8 @@ function ActiveCustomerMenuView({
                 return (
                   <div
                     key={`bs-${item.id}`}
-                    className="w-56 shrink-0 snap-start border overflow-hidden flex flex-col"
+                    onClick={() => handleDishCardClick(item)}
+                    className="w-56 shrink-0 snap-start border overflow-hidden flex flex-col cursor-pointer active:scale-[0.99] transition-transform"
                     style={cardContainerStyle}
                   >
                     <div
@@ -1077,7 +1091,8 @@ function ActiveCustomerMenuView({
                 return (
                   <div
                     key={`offer-${item.id}`}
-                    className="border overflow-hidden flex items-center gap-3.5 p-3"
+                    onClick={() => handleDishCardClick(item)}
+                    className="border overflow-hidden flex items-center gap-3.5 p-3 cursor-pointer active:scale-[0.99] transition-transform"
                     style={cardContainerStyle}
                   >
                     <div
@@ -1268,8 +1283,9 @@ function ActiveCustomerMenuView({
                         return (
                           <article
                             key={item.id}
+                            onClick={() => handleDishCardClick(item)}
                             data-color-part={isFirstSampleItem ? 'itemCardBg' : undefined}
-                            className={`border overflow-hidden flex flex-col transition-opacity ${
+                            className={`border overflow-hidden flex flex-col transition-all cursor-pointer active:scale-[0.99] ${
                               soldOut ? 'opacity-65 grayscale' : ''
                             }`}
                             style={{
@@ -1742,61 +1758,74 @@ function ActiveCustomerMenuView({
         );
 
       case 'reviews':
-        if (branchesWithReviews.length === 0) return null;
+        if (
+          menu.googleReviewsEnabled === false ||
+          activeGoogleReviewSlots.length === 0
+        ) {
+          return null;
+        }
         return (
-          <section key="reviews" className="w-full max-w-4xl mx-auto px-4 sm:px-6 space-y-4">
-            <div className="pb-2 border-b" style={{ borderColor: theme.borderColor }}>
-              <h2
-                className="text-xl sm:text-2xl font-extrabold flex items-center gap-2"
-                style={{ fontFamily: headingFont, color: theme.accentBg }}
-              >
-                <Star className="w-5 h-5 fill-current shrink-0" />
-                <span>{labels.reviewsTitle}</span>
-              </h2>
+          <section
+            key="reviews"
+            className="w-full max-w-4xl mx-auto px-4 sm:px-6 space-y-4"
+          >
+            <div
+              className="pb-2.5 border-b flex items-end justify-between gap-3 flex-wrap"
+              style={{ borderColor: theme.borderColor }}
+            >
+              <div>
+                <h2
+                  className="text-xl sm:text-2xl font-extrabold"
+                  style={{ fontFamily: headingFont, color: categoryTitleColor }}
+                >
+                  آراء عملائنا ❤️
+                </h2>
+                <p
+                  className="mt-0.5 text-xs sm:text-sm font-semibold"
+                  style={{ color: theme.textSecondary }}
+                >
+                  من تقييمات جوجل مابس
+                </p>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {branchesWithReviews.map((b) => {
-                const bName = isRtl
-                  ? b.nameAr || b.nameEn || restaurantName
-                  : b.nameEn || b.nameAr || restaurantName;
-                const revUrl = normalizeExternalUrl(b.googleReviewsUrl);
-                return (
-                  <div
-                    key={`rev-${b.id}`}
-                    className="border p-4 flex items-center justify-between gap-3"
-                    style={cardContainerStyle}
-                  >
-                    <div className="min-w-0">
-                      <h3
-                        className="text-sm font-extrabold truncate"
-                        style={{ color: theme.textPrimary }}
-                      >
-                        {bName}
-                      </h3>
-                      <p
-                        className="text-xs truncate"
-                        style={{ color: theme.textSecondary }}
-                      >
-                        Google Maps
-                      </p>
+            <div className="flex gap-3.5 overflow-x-auto snap-x snap-mandatory pb-2 custom-scrollbar md:grid md:grid-cols-2 md:gap-4 md:overflow-visible md:pb-0">
+              {activeGoogleReviewSlots.map((slot) => (
+                <article
+                  key={`grev-${slot.slot}`}
+                  className="w-[82vw] max-w-[330px] shrink-0 snap-start md:w-auto md:max-w-none rounded-2xl bg-white text-slate-900 border border-slate-200/90 p-4 sm:p-5 shadow-sm flex flex-col justify-between gap-3.5"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-0.5" dir="ltr">
+                      {[1, 2, 3, 4, 5].map((starIdx) => (
+                        <Star
+                          key={starIdx}
+                          className={`w-4 h-4 ${
+                            starIdx <= slot.rating
+                              ? 'text-amber-400 fill-amber-400'
+                              : 'text-slate-300 fill-slate-200'
+                          }`}
+                        />
+                      ))}
                     </div>
-                    <a
-                      href={revUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0"
-                      style={{
-                        backgroundColor: theme.buttonBg,
-                        color: theme.buttonText,
-                      }}
-                    >
-                      <Star className="w-3.5 h-3.5 fill-current" />
-                      <span>{labels.rateOnGoogle}</span>
-                    </a>
+
+                    <p className="text-xs sm:text-sm leading-relaxed text-slate-700 whitespace-pre-line">
+                      {slot.reviewText}
+                    </p>
                   </div>
-                );
-              })}
+
+                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <span className="text-sm font-extrabold text-slate-900 truncate">
+                      {slot.customerName}
+                    </span>
+
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 shrink-0">
+                      <GoogleGIcon className="w-3.5 h-3.5 shrink-0" />
+                      <span>Google</span>
+                    </span>
+                  </div>
+                </article>
+              ))}
             </div>
           </section>
         );
@@ -2088,6 +2117,38 @@ function ActiveCustomerMenuView({
         ...getHighlightStyle('pageBg'),
       }}
     >
+      {/* Language Switch Icon Pinned at Very Top Left of the Page */}
+      {showLangToggle && (
+        <div
+          dir="ltr"
+          className="absolute top-3 left-3 z-30 no-print inline-flex items-center gap-1 rounded-full bg-black/55 backdrop-blur-md border border-white/25 p-1 shadow-xl"
+        >
+          <Globe className="w-3.5 h-3.5 text-white/90 ms-1.5 shrink-0" />
+          <button
+            type="button"
+            onClick={() => onChangeLang('ar')}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold transition-colors cursor-pointer font-ar whitespace-nowrap ${
+              effectiveLang === 'ar'
+                ? 'bg-white text-slate-950 shadow-xs'
+                : 'text-white/90 hover:text-white'
+            }`}
+          >
+            عربي
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeLang('en')}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold transition-colors cursor-pointer font-en whitespace-nowrap ${
+              effectiveLang === 'en'
+                ? 'bg-white text-slate-950 shadow-xs'
+                : 'text-white/90 hover:text-white'
+            }`}
+          >
+            EN
+          </button>
+        </div>
+      )}
+
       {/* PWA Install Button Pinned at Very Top Right of the Page */}
       <div className="absolute top-3 right-3 z-30 no-print">
         {pwaInstalled ? (
@@ -2142,7 +2203,16 @@ function ActiveCustomerMenuView({
             : theme.sectionPaddingClass
         }
       >
-        {theme.layoutOrder.map((secId) => renderSection(secId))}
+        {(theme.layoutOrder.includes('reviews')
+          ? theme.layoutOrder
+          : (() => {
+              const idx = theme.layoutOrder.indexOf('footer');
+              if (idx === -1) return [...theme.layoutOrder, 'reviews' as TemplateSectionId];
+              const copyOrder = [...theme.layoutOrder];
+              copyOrder.splice(idx, 0, 'reviews');
+              return copyOrder;
+            })()
+        ).map((secId) => renderSection(secId))}
       </div>
 
       {/* Floating Social & Contact Action Buttons */}

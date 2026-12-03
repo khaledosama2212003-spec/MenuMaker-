@@ -19,12 +19,14 @@ import {
   Search,
   Sliders,
   Sparkles,
+  Star,
   Trash2,
   Upload,
   Wrench,
   X,
 } from 'lucide-react';
 import {
+  GoogleReviewSlot,
   Language,
   MenuData,
   MenuStatus,
@@ -67,6 +69,9 @@ import { LanguageSwitch } from './LanguageSwitch';
 import { CustomerMenuView } from './CustomerMenuView';
 import { TemplateCustomizerModal } from './TemplateCustomizerModal';
 import { SelectivePartColorsEditor } from './SelectivePartColorsEditor';
+import {
+  GoogleReviewsManager,
+} from './GoogleReviewsManager';
 
 interface ClientDashboardProps {
   clients: MenuData[];
@@ -104,6 +109,15 @@ interface ClientDashboardProps {
     clientKey: string,
     colors: TemplateColors
   ) => Promise<void> | void;
+  onSaveClientGoogleReviews?: (
+    clientKey: string,
+    patch: {
+      googleReviewsEnabled?: boolean;
+      googleMapsReviewLinks?: string[];
+      googleReviewSlots?: GoogleReviewSlot[];
+    },
+    immediate?: boolean
+  ) => Promise<void> | void;
   onBackupRestored: () => Promise<void> | void;
   onUpdateOwnerPassword: (
     password: string
@@ -111,7 +125,7 @@ interface ClientDashboardProps {
   onLockOwner: () => void;
 }
 
-type DashboardTab = 'clients' | 'templates' | 'themes';
+type DashboardTab = 'clients' | 'templates' | 'themes' | 'reviews';
 
 export function ClientDashboard({
   clients,
@@ -133,6 +147,7 @@ export function ClientDashboard({
   onSaveTemplateSettings,
   onApplyPaletteToClient,
   onApplyCustomColorsToClient,
+  onSaveClientGoogleReviews,
   onBackupRestored,
   onUpdateOwnerPassword,
   onLockOwner,
@@ -176,6 +191,8 @@ export function ClientDashboard({
   });
   const [selectiveSaving, setSelectiveSaving] = useState(false);
   const [selectiveSavedNotice, setSelectiveSavedNotice] = useState(false);
+  const [reviewsSaving, setReviewsSaving] = useState(false);
+  const [reviewsSavedAt, setReviewsSavedAt] = useState<number | null>(null);
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [fixingNoticeId, setFixingNoticeId] = useState<string | null>(null);
@@ -483,6 +500,18 @@ export function ClientDashboard({
             }`}
           >
             {copy.navThemeLibrary}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('reviews')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'reviews'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
+            <span>{isRtl ? 'تقييمات جوجل' : 'Google Reviews'}</span>
           </button>
         </nav>
 
@@ -1574,6 +1603,72 @@ export function ClientDashboard({
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* TAB 4: GOOGLE REVIEWS (EXACTLY 10 SLOTS, 100% FREE NO API) */}
+        {activeTab === 'reviews' && (
+          <div className="space-y-5 max-w-4xl mx-auto">
+            {clients.length > 0 && (
+              <div className="rounded-2xl bg-white border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+                <div className="flex items-center gap-2">
+                  <Star className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" />
+                  <span className="text-xs sm:text-sm font-extrabold text-slate-900">
+                    {isRtl ? 'اختر المطعم لإدارة تقييمات جوجل:' : 'Select restaurant:'}
+                  </span>
+                </div>
+                <select
+                  value={
+                    paletteTargetClientKey ||
+                    clients[0].id ||
+                    clients[0].shortCode ||
+                    ''
+                  }
+                  onChange={(e) => setPaletteTargetClientKey(e.target.value)}
+                  className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs sm:text-sm font-bold text-slate-900"
+                >
+                  {clients.map((c) => {
+                    const key = c.id || c.shortCode || '';
+                    return (
+                      <option key={key} value={key}>
+                        {isRtl
+                          ? c.restaurantNameAr || c.restaurantNameEn
+                          : c.restaurantNameEn || c.restaurantNameAr}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
+
+            {resolvedTargetClient ? (
+              <GoogleReviewsManager
+                menu={resolvedTargetClient}
+                lang={lang}
+                saving={reviewsSaving}
+                savedAt={reviewsSavedAt}
+                onUpdateReviews={async (patch, immediate) => {
+                  const targetKey =
+                    resolvedTargetClient.id ||
+                    resolvedTargetClient.shortCode ||
+                    '';
+                  if (!targetKey || !onSaveClientGoogleReviews) return;
+                  if (immediate) setReviewsSaving(true);
+                  try {
+                    await onSaveClientGoogleReviews(targetKey, patch, immediate);
+                    setReviewsSavedAt(Date.now());
+                  } finally {
+                    if (immediate) setReviewsSaving(false);
+                  }
+                }}
+              />
+            ) : (
+              <div className="rounded-2xl bg-white border border-slate-200 p-8 text-center text-sm font-semibold text-slate-600">
+                {isRtl
+                  ? 'أضف مطعماً أولاً لإدارة تقييمات جوجل مابس.'
+                  : 'Create a restaurant menu first to manage Google Reviews.'}
+              </div>
+            )}
           </div>
         )}
       </div>
