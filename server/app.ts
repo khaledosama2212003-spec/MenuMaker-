@@ -22,9 +22,21 @@ import {
   dbRestoreMenu,
   dbSaveTemplateSettings,
   dbTrashMenus,
+  dbUpdateMenuStatus,
   dbUpsertMenu,
   ensureMigrated,
+  type ServerMenuStatus,
 } from './db.js';
+
+function setNoStoreHeaders(res: express.Response) {
+  res.setHeader(
+    'Cache-Control',
+    'no-store, no-cache, must-revalidate, proxy-revalidate'
+  );
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('Surrogate-Control', 'no-store');
+}
 
 export function createApiRouter() {
   const router = express.Router();
@@ -150,8 +162,9 @@ export function createApiRouter() {
     }
   });
 
-  // Public Customer Menu Endpoint
+  // Public Customer Menu Endpoint (strict no-store to prevent stale status cache)
   router.get('/menus/:code', async (req, res) => {
+    setNoStoreHeaders(res);
     try {
       const menu = await dbGetMenuByShortCode(req.params.code);
       if (!menu) {
@@ -165,6 +178,7 @@ export function createApiRouter() {
 
   // Admin Menu & Template Management Endpoints
   router.get('/menus', requireAdminAuth, async (_req, res) => {
+    setNoStoreHeaders(res);
     try {
       const data = await dbListMenus();
       res.json(data);
@@ -188,6 +202,40 @@ export function createApiRouter() {
       res.json({ ok: true, menu: saved });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to update menu' });
+    }
+  });
+
+  router.patch('/menus/:id/status', requireAdminAuth, async (req, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const statusRaw = String(req.body?.menuStatus || '').trim();
+      if (
+        statusRaw !== 'active' &&
+        statusRaw !== 'paused' &&
+        statusRaw !== 'closed'
+      ) {
+        return res
+          .status(400)
+          .json({ error: 'Invalid menuStatus. Expected active, paused, or closed.' });
+      }
+      const updated = await dbUpdateMenuStatus(
+        req.params.id,
+        statusRaw as ServerMenuStatus,
+        req.body?.menu
+      );
+      if (!updated) {
+        return res.status(404).json({ error: 'Menu not found' });
+      }
+      return res.json({
+        ok: true,
+        menuStatus: statusRaw,
+        isActive: statusRaw === 'active',
+        menu: updated,
+      });
+    } catch (err: any) {
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Failed to update menu status' });
     }
   });
 

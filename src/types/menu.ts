@@ -55,6 +55,24 @@ export type TemplateCardStyle = 'rounded' | 'sharp' | 'minimal';
 export type TemplateShadowStyle = 'none' | 'soft' | 'elevated';
 export type TemplateSpacingStyle = 'compact' | 'comfortable' | 'spacious';
 
+export type SelectiveColorPartKey =
+  | 'heroOverlay'
+  | 'restaurantName'
+  | 'restaurantSubtitle'
+  | 'installBtnBg'
+  | 'installBtnText'
+  | 'categoryTitle'
+  | 'itemCardBg'
+  | 'itemName'
+  | 'priceColor'
+  | 'bottomBarBg'
+  | 'pageBg';
+
+export interface PartColorMeta {
+  base: string;
+  shade: number;
+}
+
 export interface TemplateColors {
   primary: string;
   secondary: string;
@@ -62,6 +80,18 @@ export interface TemplateColors {
   text: string;
   button: string;
   paletteId?: string;
+  heroOverlay?: string;
+  restaurantName?: string;
+  restaurantSubtitle?: string;
+  installBtnBg?: string;
+  installBtnText?: string;
+  categoryTitle?: string;
+  itemCardBg?: string;
+  itemName?: string;
+  priceColor?: string;
+  bottomBarBg?: string;
+  pageBg?: string;
+  partMeta?: Partial<Record<SelectiveColorPartKey, PartColorMeta>>;
 }
 
 export interface TemplateFonts {
@@ -209,9 +239,21 @@ export interface MenuData {
   originalLogo?: string;
   keepOriginalLogo?: boolean;
 
+  // Restaurant Subtitle (shown under Restaurant Name in Hero)
+  subtitleAr?: string;
+  subtitleEn?: string;
+
   // Brand & Menu Backgrounds (Cloudinary folder: 'uploads')
+  heroBgType?: 'image' | 'video';
   brandBgImage?: string;
   brandBgImagePublicId?: string;
+  heroVideoUrl?: string;
+  heroVideoPublicId?: string;
+  heroVideoCoverImage?: string;
+  heroVideoCoverPublicId?: string;
+  heroVideoAutoPlayMuted?: boolean;
+  heroVideoLoop?: boolean;
+  heroVideoUseCover?: boolean;
   menuBgMode?: 'solid' | 'brand' | 'custom';
   menuBgImage?: string;
   menuBgImagePublicId?: string;
@@ -229,6 +271,22 @@ export interface MenuData {
   categories: MenuCategory[];
   createdAt?: string;
   isActive?: boolean;
+  menuStatus?: MenuStatus;
+}
+
+export type MenuStatus = 'active' | 'paused' | 'closed';
+
+export function resolveMenuStatus(
+  menu: Pick<MenuData, 'menuStatus' | 'isActive'> | null | undefined
+): MenuStatus {
+  if (
+    menu?.menuStatus === 'active' ||
+    menu?.menuStatus === 'paused' ||
+    menu?.menuStatus === 'closed'
+  ) {
+    return menu.menuStatus;
+  }
+  return menu?.isActive === false ? 'closed' : 'active';
 }
 
 export interface TrashedMenuItem {

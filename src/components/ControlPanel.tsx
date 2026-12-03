@@ -10,7 +10,9 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Film,
   Globe,
+  Image as ImageIcon,
   ImagePlus,
   Images,
   LayoutGrid,
@@ -21,10 +23,12 @@ import {
   Palette,
   Phone,
   Plus,
+  Power,
   Printer,
   QrCode,
   Share2,
   Sliders,
+  Smartphone,
   Sparkles,
   Star,
   Tag,
@@ -39,9 +43,11 @@ import {
   MenuData,
   MenuItem,
   MenuLanguageMode,
+  MenuStatus,
   RestaurantTypeId,
   SocialLinksConfig,
   ThemeId,
+  resolveMenuStatus,
 } from '../types/menu';
 import { getCopy } from '../utils/i18n';
 import { MENU_THEMES } from '../utils/themes';
@@ -65,6 +71,15 @@ import {
   buildWhatsAppShareHref,
   resolveShortDomain,
 } from '../utils/shortLink';
+import {
+  DEFAULT_HERO_FOOD_IMAGE,
+  deleteHeroVideoBlob,
+  loadHeroVideoUrl,
+  processHeroVideoFile,
+  resolveRestaurantVideoKey,
+  saveHeroVideoBlob,
+  uploadHeroVideoToCloudinary,
+} from '../utils/heroVideoStorage';
 import { LanguageSwitch } from './LanguageSwitch';
 
 interface ControlPanelProps {
@@ -88,6 +103,9 @@ interface ControlPanelProps {
   onOpenDesignImages: () => void;
   onOpenDesignCustomizer: () => void;
   onGenerateQr: () => void;
+  onSaveMenuStatus: (
+    nextStatus: MenuStatus
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const READY_WELCOME_PHRASES = {
@@ -120,6 +138,7 @@ export function ControlPanel({
   onOpenDesignImages,
   onOpenDesignCustomizer,
   onGenerateQr,
+  onSaveMenuStatus,
 }: ControlPanelProps) {
   const copy = getCopy(lang);
   const isRtl = lang === 'ar';
@@ -135,6 +154,10 @@ export function ControlPanel({
   const [enhancingItemIds, setEnhancingItemIds] = useState<Record<string, boolean>>({});
   const [enhancingLogo, setEnhancingLogo] = useState(false);
   const [uploadingBg, setUploadingBg] = useState<'brand' | 'menu' | null>(null);
+  const [uploadingHeroVideo, setUploadingHeroVideo] = useState(false);
+  const [heroVideoProgress, setHeroVideoProgress] = useState(0);
+  const [heroVideoError, setHeroVideoError] = useState<string | null>(null);
+  const [uploadingHeroCover, setUploadingHeroCover] = useState(false);
   const [copiedShortLink, setCopiedShortLink] = useState(false);
   const [linkBrokenFixing, setLinkBrokenFixing] = useState(false);
   const [linkTestedOk, setLinkTestedOk] = useState(false);
@@ -151,6 +174,42 @@ export function ControlPanel({
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [galleryPage, setGalleryPage] = useState(0);
   const [uploadingSlot, setUploadingSlot] = useState<number | null>(null);
+
+  // Menu Status (Single Source of Truth)
+  const currentMenuStatus = resolveMenuStatus(menu);
+  const [selectedMenuStatus, setSelectedMenuStatus] =
+    useState<MenuStatus>(currentMenuStatus);
+  const [savingMenuStatus, setSavingMenuStatus] = useState(false);
+  const [menuStatusToast, setMenuStatusToast] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setSelectedMenuStatus(resolveMenuStatus(menu));
+  }, [menu.id, menu.shortCode, menu.menuStatus, menu.isActive]);
+
+  const handleSaveMenuStatusClick = async () => {
+    setSavingMenuStatus(true);
+    setMenuStatusToast(null);
+    try {
+      const res = await onSaveMenuStatus(selectedMenuStatus);
+      if (res.ok) {
+        setMenuStatusToast({
+          type: 'success',
+          text: 'تم تحديث حالة المنيو بنجاح',
+        });
+        window.setTimeout(() => setMenuStatusToast(null), 3500);
+      } else {
+        setMenuStatusToast({
+          type: 'error',
+          text: res.error || 'تعذر تحديث حالة المنيو',
+        });
+      }
+    } finally {
+      setSavingMenuStatus(false);
+    }
+  };
 
   const effectiveMenuLang: Language =
     menuLangMode === 'ar' ? 'ar' : menuLangMode === 'en' ? 'en' : lang;
@@ -183,6 +242,21 @@ export function ControlPanel({
       active = false;
     };
   }, [menu.showQrCode, shortLinkUrl, menu.logo]);
+
+  // Hydrate per-restaurant hero video from IndexedDB when editing a menu
+  useEffect(() => {
+    if (menu.heroBgType !== 'video' || menu.heroVideoUrl) return;
+    let active = true;
+    const videoKey = resolveRestaurantVideoKey(menu);
+    loadHeroVideoUrl(videoKey).then((blobUrl) => {
+      if (active && blobUrl) {
+        onChangeMenu((prev) => ({ ...prev, heroVideoUrl: blobUrl }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [menu.id, menu.shortCode, menu.heroBgType, menu.heroVideoUrl, onChangeMenu]);
 
   const handleCopyCorrectLink = async () => {
     const result = onVerifyAndRepairLink();
@@ -299,6 +373,104 @@ export function ControlPanel({
     );
     if (publicId) {
       await deleteImageFromCloudinaryAndDb(publicId);
+    }
+  };
+
+  const handleUploadHeroVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setHeroVideoError(null);
+    setUploadingHeroVideo(true);
+    setHeroVideoProgress(5);
+    try {
+      const { blob } = await processHeroVideoFile(file, (pct) => {
+        setHeroVideoProgress(pct);
+      });
+      const videoKey = resolveRestaurantVideoKey(menu);
+      await saveHeroVideoBlob(videoKey, blob);
+      const localUrl = URL.createObjectURL(blob);
+
+      let resolvedUrl = localUrl;
+      let resolvedPublicId: string | undefined;
+      try {
+        const cloud = await uploadHeroVideoToCloudinary(blob);
+        if (cloud?.secure_url) {
+          resolvedUrl = cloud.secure_url;
+          resolvedPublicId = cloud.public_id;
+          if (menu.heroVideoPublicId && menu.heroVideoPublicId !== cloud.public_id) {
+            void deleteImageFromCloudinaryAndDb(menu.heroVideoPublicId);
+          }
+        }
+      } catch {
+        // Keep local IndexedDB video URL if cloud video upload is unavailable or over size
+      }
+
+      onChangeMenu((prev) => ({
+        ...prev,
+        heroBgType: 'video',
+        heroVideoUrl: resolvedUrl,
+        heroVideoPublicId: resolvedPublicId ?? prev.heroVideoPublicId,
+        heroVideoAutoPlayMuted: prev.heroVideoAutoPlayMuted ?? true,
+        heroVideoLoop: prev.heroVideoLoop ?? true,
+        heroVideoUseCover: prev.heroVideoUseCover ?? true,
+      }));
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر معالجة الفيديو، جرب ملف MP4 أو MOV بحجم أصغر.';
+      setHeroVideoError(msg);
+    } finally {
+      setUploadingHeroVideo(false);
+      setHeroVideoProgress(0);
+      e.target.value = '';
+    }
+  };
+
+  const handleDeleteHeroVideo = async () => {
+    const prevPublicId = menu.heroVideoPublicId;
+    const videoKey = resolveRestaurantVideoKey(menu);
+    await deleteHeroVideoBlob(videoKey);
+    onChangeMenu((prev) => ({
+      ...prev,
+      heroVideoUrl: '',
+      heroVideoPublicId: undefined,
+    }));
+    if (prevPublicId) {
+      void deleteImageFromCloudinaryAndDb(prevPublicId);
+    }
+  };
+
+  const handleUploadHeroCover = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingHeroCover(true);
+    try {
+      const cloud = await uploadToCloudinary(file, 'uploads');
+      const prevPublicId = menu.heroVideoCoverPublicId;
+      if (prevPublicId && prevPublicId !== cloud.public_id) {
+        void deleteImageFromCloudinaryAndDb(prevPublicId);
+      }
+      onChangeMenu((prev) => ({
+        ...prev,
+        heroVideoCoverImage: cloud.secure_url,
+        heroVideoCoverPublicId: cloud.public_id,
+      }));
+    } finally {
+      setUploadingHeroCover(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleDeleteHeroCover = async () => {
+    const prevPublicId = menu.heroVideoCoverPublicId;
+    onChangeMenu((prev) => ({
+      ...prev,
+      heroVideoCoverImage: '',
+      heroVideoCoverPublicId: undefined,
+    }));
+    if (prevPublicId) {
+      await deleteImageFromCloudinaryAndDb(prevPublicId);
     }
   };
 
@@ -685,6 +857,117 @@ export function ControlPanel({
 
       {/* Scrollable Editor Controls */}
       <div className="flex-1 overflow-y-auto custom-scrollbar px-5 py-5 space-y-6">
+        {/* MENU STATUS (Single Source of Truth Control) */}
+        <section
+          className={`rounded-2xl border-2 p-4 space-y-3 transition-colors ${
+            selectedMenuStatus === 'active'
+              ? 'border-emerald-300 bg-emerald-50/70'
+              : selectedMenuStatus === 'paused'
+              ? 'border-amber-300 bg-amber-50/80'
+              : 'border-red-300 bg-red-50/80'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Power
+                className={`w-4 h-4 shrink-0 ${
+                  selectedMenuStatus === 'active'
+                    ? 'text-emerald-700'
+                    : selectedMenuStatus === 'paused'
+                    ? 'text-amber-700'
+                    : 'text-red-700'
+                }`}
+              />
+              <h2 className="text-sm font-extrabold text-slate-900">
+                حالة المنيو
+              </h2>
+            </div>
+
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${
+                currentMenuStatus === 'active'
+                  ? 'bg-emerald-600 text-white'
+                  : currentMenuStatus === 'paused'
+                  ? 'bg-amber-500 text-white'
+                  : 'bg-red-600 text-white'
+              }`}
+            >
+              {currentMenuStatus === 'active'
+                ? 'الحالة الحالية: شغال'
+                : currentMenuStatus === 'paused'
+                ? 'الحالة الحالية: متوقف مؤقتاً'
+                : 'الحالة الحالية: مغلق'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {(
+              [
+                { id: 'active', label: '🟢 شغال' },
+                { id: 'paused', label: '🟡 متوقف مؤقتاً' },
+                { id: 'closed', label: '🔴 مغلق' },
+              ] as const
+            ).map((opt) => {
+              const isSelected = selectedMenuStatus === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSelectedMenuStatus(opt.id)}
+                  className={`px-3 py-2.5 rounded-xl border text-xs font-extrabold transition-all cursor-pointer text-center ${
+                    isSelected
+                      ? opt.id === 'active'
+                        ? 'bg-emerald-600 border-emerald-700 text-white shadow-sm'
+                        : opt.id === 'paused'
+                        ? 'bg-amber-500 border-amber-600 text-white shadow-sm'
+                        : 'bg-red-600 border-red-700 text-white shadow-sm'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            disabled={savingMenuStatus}
+            onClick={() => void handleSaveMenuStatusClick()}
+            className={`w-full h-11 rounded-xl text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60 ${
+              selectedMenuStatus === 'active'
+                ? 'bg-emerald-600 hover:bg-emerald-700'
+                : selectedMenuStatus === 'paused'
+                ? 'bg-amber-600 hover:bg-amber-700'
+                : 'bg-red-600 hover:bg-red-700'
+            }`}
+          >
+            {savingMenuStatus ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>حفظ حالة المنيو</span>
+          </button>
+
+          {menuStatusToast && (
+            <div
+              className={`px-3 py-2 rounded-xl border text-xs font-extrabold flex items-center gap-2 ${
+                menuStatusToast.type === 'success'
+                  ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                  : 'bg-red-100 border-red-300 text-red-900'
+              }`}
+            >
+              {menuStatusToast.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-red-700 shrink-0" />
+              )}
+              <span>{menuStatusToast.text}</span>
+            </div>
+          )}
+        </section>
+
         {/* FEATURE 7: Menu Language Mode (Admin Controlled: Arabic Only / English Only / Both) */}
         <section className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
           <div className="flex items-center gap-2">
@@ -794,6 +1077,54 @@ export function ControlPanel({
                     }))
                   }
                   placeholder="Nile Grill"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50/70 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white font-en"
+                />
+              </div>
+            )}
+          </div>
+
+          <div
+            className={`grid grid-cols-1 ${
+              showArFields && showEnFields ? 'sm:grid-cols-2' : ''
+            } gap-3`}
+          >
+            {showArFields && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                  {lang === 'ar' ? 'الوصف المختصر (تحت الاسم)' : 'Subtitle (Arabic)'}
+                </label>
+                <input
+                  type="text"
+                  dir="rtl"
+                  value={menu.subtitleAr || ''}
+                  onChange={(e) =>
+                    onChangeMenu((prev) => ({
+                      ...prev,
+                      subtitleAr: e.target.value,
+                    }))
+                  }
+                  placeholder="أشهى المأكولات الإيطالية"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50/70 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white font-ar"
+                />
+              </div>
+            )}
+
+            {showEnFields && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                  {lang === 'ar' ? 'الوصف المختصر إنجليزي' : 'Subtitle (English)'}
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={menu.subtitleEn || ''}
+                  onChange={(e) =>
+                    onChangeMenu((prev) => ({
+                      ...prev,
+                      subtitleEn: e.target.value,
+                    }))
+                  }
+                  placeholder="Authentic Italian Cuisine"
                   className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50/70 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white font-en"
                 />
               </div>
@@ -1009,6 +1340,335 @@ export function ControlPanel({
                 ))}
             </div>
           )}
+        </section>
+
+        {/* Hero Background Behind Logo ("خلفية الشعار") */}
+        <section className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                <Smartphone className="w-4 h-4 text-slate-900 shrink-0" />
+                <span>خلفية الشعار</span>
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                صورة أو فيديو افتتاحي خلف اللوجو + زر تثبيت المنيو كتطبيق
+              </p>
+            </div>
+          </div>
+
+          {/* Radio buttons: [صورة] أو [فيديو] */}
+          <div className="grid grid-cols-2 gap-2">
+            <label
+              className={`flex items-center justify-center gap-2 h-10 px-3 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                (menu.heroBgType || 'image') === 'image'
+                  ? 'bg-slate-900 border-slate-900 text-white shadow-sm'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <input
+                type="radio"
+                name={`heroBgType-${menu.id || 'draft'}`}
+                value="image"
+                checked={(menu.heroBgType || 'image') === 'image'}
+                onChange={() =>
+                  onChangeMenu((prev) => ({ ...prev, heroBgType: 'image' }))
+                }
+                className="sr-only"
+              />
+              <ImageIcon className="w-4 h-4 shrink-0" />
+              <span>صورة</span>
+            </label>
+
+            <label
+              className={`flex items-center justify-center gap-2 h-10 px-3 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                menu.heroBgType === 'video'
+                  ? 'bg-slate-900 border-slate-900 text-white shadow-sm'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <input
+                type="radio"
+                name={`heroBgType-${menu.id || 'draft'}`}
+                value="video"
+                checked={menu.heroBgType === 'video'}
+                onChange={() =>
+                  onChangeMenu((prev) => ({ ...prev, heroBgType: 'video' }))
+                }
+                className="sr-only"
+              />
+              <Film className="w-4 h-4 shrink-0" />
+              <span>فيديو</span>
+            </label>
+          </div>
+
+          {/* Option A: Image Upload */}
+          {(menu.heroBgType || 'image') === 'image' ? (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <label className="flex-1 flex items-center justify-center gap-2 h-12 px-3 rounded-xl border border-dashed border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer transition-colors">
+                  {uploadingBg === 'brand' ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-slate-500 shrink-0" />
+                  ) : menu.brandBgImage ? (
+                    <img
+                      src={optimizeCloudinaryUrl(menu.brandBgImage, 160)}
+                      alt="Hero Background"
+                      className="w-8 h-8 rounded-lg object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <Upload className="w-4 h-4 text-slate-500 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {uploadingBg === 'brand'
+                      ? copy.uploadingCloudinary
+                      : 'ارفع صورة الخلفية'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => handleUploadBrandOrMenuBg('brand', e)}
+                    className="hidden"
+                  />
+                </label>
+
+                {menu.brandBgImage && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteBrandOrMenuBg('brand')}
+                    title={copy.deleteUploadedImageBtn}
+                    className="h-12 px-3 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              {!menu.brandBgImage && (
+                <p className="text-[11px] text-slate-500">
+                  في حالة عدم رفع صورة ستظهر صورة المأكولات الافتراضية بشكل سينمائي.
+                </p>
+              )}
+            </div>
+          ) : (
+            /* Option B: Video Upload + Toggles + Cover Fallback */
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <label className="flex-1 flex items-center justify-center gap-2 h-12 px-3 rounded-xl border border-dashed border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer transition-colors">
+                  {uploadingHeroVideo ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-slate-600 shrink-0" />
+                  ) : (
+                    <Film className="w-4 h-4 text-slate-600 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {uploadingHeroVideo
+                      ? `جاري تحضير الفيديو... ${heroVideoProgress}%`
+                      : menu.heroVideoUrl
+                      ? 'تغيير الفيديو الافتتاحي (MP4 / MOV)'
+                      : 'ارفع فيديو افتتاحي MP4 / MOV'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/quicktime,.mp4,.mov,.webm"
+                    onChange={handleUploadHeroVideo}
+                    disabled={uploadingHeroVideo}
+                    className="hidden"
+                  />
+                </label>
+
+                {menu.heroVideoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteHeroVideo()}
+                    title="حذف الفيديو"
+                    className="h-12 px-3 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {heroVideoError && (
+                <p className="text-[11px] font-bold text-red-600">{heroVideoError}</p>
+              )}
+
+              {/* Video playback toggles */}
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                <label className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <span>تشغيل تلقائي بدون صوت</span>
+                  <input
+                    type="checkbox"
+                    checked={menu.heroVideoAutoPlayMuted !== false}
+                    onChange={(e) =>
+                      onChangeMenu((prev) => ({
+                        ...prev,
+                        heroVideoAutoPlayMuted: e.target.checked,
+                      }))
+                    }
+                    className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <span>تكرار</span>
+                  <input
+                    type="checkbox"
+                    checked={menu.heroVideoLoop !== false}
+                    onChange={(e) =>
+                      onChangeMenu((prev) => ({
+                        ...prev,
+                        heroVideoLoop: e.target.checked,
+                      }))
+                    }
+                    className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <span>صورة غلاف أثناء التحميل</span>
+                  <input
+                    type="checkbox"
+                    checked={menu.heroVideoUseCover !== false}
+                    onChange={(e) =>
+                      onChangeMenu((prev) => ({
+                        ...prev,
+                        heroVideoUseCover: e.target.checked,
+                      }))
+                    }
+                    className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
+                  />
+                </label>
+
+                {menu.heroVideoUseCover !== false && (
+                  <div className="pt-1 flex items-center gap-2">
+                    <label className="flex-1 flex items-center gap-2 h-10 px-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer">
+                      {uploadingHeroCover ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500 shrink-0" />
+                      ) : menu.heroVideoCoverImage ? (
+                        <img
+                          src={optimizeCloudinaryUrl(menu.heroVideoCoverImage, 120)}
+                          alt="Cover"
+                          className="w-6 h-6 rounded object-cover border border-slate-200 shrink-0"
+                        />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {uploadingHeroCover
+                          ? copy.uploadingCloudinary
+                          : 'ارفع صورة الغلاف (Cover Fallback)'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleUploadHeroCover}
+                        className="hidden"
+                      />
+                    </label>
+                    {menu.heroVideoCoverImage && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteHeroCover()}
+                        title={copy.deleteUploadedImageBtn}
+                        className="h-10 px-2.5 rounded-xl border border-red-200 bg-red-50 text-red-600 hover:bg-red-100 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Live Mobile Mockup Preview inside Dashboard Section */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+              <span>معاينة حية للموبايل</span>
+              <span>65% Hero</span>
+            </div>
+
+            <div className="mx-auto w-full max-w-[270px] rounded-[28px] border-[6px] border-slate-900 bg-slate-950 shadow-xl overflow-hidden">
+              <div className="relative h-[330px] w-full flex flex-col items-center justify-center text-center px-4 py-6 overflow-hidden">
+                {menu.heroBgType === 'video' && menu.heroVideoUrl ? (
+                  <video
+                    src={menu.heroVideoUrl}
+                    poster={
+                      menu.heroVideoUseCover !== false
+                        ? optimizeCloudinaryUrl(
+                            menu.heroVideoCoverImage || menu.brandBgImage,
+                            800
+                          ) || DEFAULT_HERO_FOOD_IMAGE
+                        : undefined
+                    }
+                    autoPlay={menu.heroVideoAutoPlayMuted !== false}
+                    muted
+                    loop={menu.heroVideoLoop !== false}
+                    playsInline
+                    className="absolute inset-0 w-full h-full object-cover"
+                  />
+                ) : (
+                  <img
+                    src={
+                      optimizeCloudinaryUrl(
+                        menu.brandBgImage || menu.heroVideoCoverImage,
+                        800
+                      ) || DEFAULT_HERO_FOOD_IMAGE
+                    }
+                    alt={restaurantName}
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 w-full h-full object-cover"
+                  />
+                )}
+
+                <div className="absolute inset-0 bg-black/25 pointer-events-none" />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent pointer-events-none" />
+
+                <div className="absolute top-2.5 right-2.5 z-20 flex flex-col items-end gap-0.5">
+                  <div className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white text-slate-950 font-extrabold text-[10px] shadow-lg">
+                    <Download className="w-3 h-3 shrink-0" />
+                    <span>تثبيت المنيو كتطبيق</span>
+                  </div>
+                </div>
+
+                <div className="mt-6 w-20 h-20 rounded-full overflow-hidden border-[3px] border-white shadow-2xl bg-white flex items-center justify-center relative z-10 mb-2.5">
+                  {menu.logo ? (
+                    <img
+                      src={optimizeCloudinaryUrl(menu.logo, 200)}
+                      alt={restaurantName}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <Sparkles className="w-7 h-7 text-amber-600" />
+                  )}
+                </div>
+
+                <h3 className="text-lg font-extrabold text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)] relative z-10 leading-tight line-clamp-1">
+                  {restaurantName || 'LA CASA ITALIANA'}
+                </h3>
+
+                {(menu.subtitleAr || menu.subtitleEn) && (
+                  <p className="mt-1 text-[11px] font-medium text-white/95 drop-shadow-[0_1px_6px_rgba(0,0,0,0.85)] relative z-10 line-clamp-1">
+                    {effectiveMenuLang === 'ar'
+                      ? menu.subtitleAr || menu.subtitleEn
+                      : menu.subtitleEn || menu.subtitleAr}
+                  </p>
+                )}
+
+                <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/50 border border-white/25 text-[10px] font-extrabold text-white relative z-10">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <span>OPEN</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onConfirmEdits}
+            className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
+          >
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>حفظ ونشر</span>
+          </button>
         </section>
 
         <hr className="border-slate-100" />
@@ -1947,7 +2607,11 @@ export function ControlPanel({
             className="w-full py-2.5 px-3 rounded-xl border border-slate-900 bg-slate-900/5 hover:bg-slate-900 hover:text-white text-slate-900 text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <Sliders className="w-3.5 h-3.5 shrink-0" />
-            <span>{copy.customizeDesignBtn}</span>
+            <span>
+              {lang === 'ar'
+                ? 'تخصيص ألوان الأجزاء والشكل والخطوط'
+                : 'Customize Section Colors & Design'}
+            </span>
           </button>
         </section>
 

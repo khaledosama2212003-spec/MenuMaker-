@@ -134,7 +134,11 @@ export function loadRegistryMap(): Record<string, MenuData> {
 export function saveMenuToRegistry(shortCode: string, menu: MenuData): boolean {
   try {
     const registry = loadRegistryMap();
-    registry[shortCode] = { ...menu, shortCode };
+    const safeVideo =
+      menu.heroVideoUrl && !menu.heroVideoUrl.startsWith('blob:')
+        ? menu.heroVideoUrl
+        : undefined;
+    registry[shortCode] = { ...menu, heroVideoUrl: safeVideo, shortCode };
     localStorage.setItem(REGISTRY_STORAGE_KEY, JSON.stringify(registry));
     return true;
   } catch {
@@ -412,8 +416,15 @@ export function loadClientMenus(fallbackMenu: MenuData): MenuData[] {
 
 export function saveClientMenus(list: MenuData[]): void {
   try {
-    localStorage.setItem(CLIENTS_LIST_KEY, JSON.stringify(list));
-    list.forEach((m) => {
+    const sanitized = list.map((m) => ({
+      ...m,
+      heroVideoUrl:
+        m.heroVideoUrl && !m.heroVideoUrl.startsWith('blob:')
+          ? m.heroVideoUrl
+          : undefined,
+    }));
+    localStorage.setItem(CLIENTS_LIST_KEY, JSON.stringify(sanitized));
+    sanitized.forEach((m) => {
       if (m.shortCode) saveMenuToRegistry(m.shortCode, m);
     });
   } catch {

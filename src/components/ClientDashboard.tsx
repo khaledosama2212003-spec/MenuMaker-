@@ -10,7 +10,6 @@ import {
   ExternalLink,
   Eye,
   Lock,
-  MessageCircle,
   Palette,
   Pencil,
   Plus,
@@ -28,10 +27,14 @@ import {
 import {
   Language,
   MenuData,
+  MenuStatus,
   MenuTemplate,
   RestaurantTypeId,
+  SelectiveColorPartKey,
+  TemplateColors,
   TemplateSettings,
   TrashedMenuItem,
+  resolveMenuStatus,
 } from '../types/menu';
 import { getCopy } from '../utils/i18n';
 import { MENU_THEMES } from '../utils/themes';
@@ -41,6 +44,7 @@ import {
   buildDefaultTemplateSettings,
   resolveTemplateSettingsForTemplate,
 } from '../utils/themeLibrary';
+import { SELECTIVE_COLOR_PARTS } from '../utils/colorUtils';
 import {
   READY_TEMPLATES,
   RESTAURANT_TYPES,
@@ -48,9 +52,7 @@ import {
 } from '../utils/restaurantPresets';
 import {
   checkMenuLinkHealth,
-  getSellerWhatsapp,
   getTrashDaysRemaining,
-  setSellerWhatsapp,
 } from '../utils/shortLink';
 import {
   AdminAuthStatus,
@@ -64,6 +66,7 @@ import {
 import { LanguageSwitch } from './LanguageSwitch';
 import { CustomerMenuView } from './CustomerMenuView';
 import { TemplateCustomizerModal } from './TemplateCustomizerModal';
+import { SelectivePartColorsEditor } from './SelectivePartColorsEditor';
 
 interface ClientDashboardProps {
   clients: MenuData[];
@@ -76,7 +79,10 @@ interface ClientDashboardProps {
   onCreateFromType: (typeId: RestaurantTypeId) => void;
   onCreateFromTemplate: (template: MenuTemplate) => void;
   onDuplicateClient: (clientId: string) => void;
-  onToggleClientActive: (clientId: string) => void;
+  onChangeClientMenuStatus: (
+    clientId: string,
+    nextStatus: MenuStatus
+  ) => Promise<{ ok: boolean; error?: string }>;
   onDeleteClients: (clientIds: string[]) => void;
   onRestoreFromTrash: (clientId: string) => void;
   onPermanentDelete: (clientId: string) => void;
@@ -94,6 +100,10 @@ interface ClientDashboardProps {
     clientKey: string,
     palette: ColorPalettePreset
   ) => Promise<void> | void;
+  onApplyCustomColorsToClient?: (
+    clientKey: string,
+    colors: TemplateColors
+  ) => Promise<void> | void;
   onBackupRestored: () => Promise<void> | void;
   onUpdateOwnerPassword: (
     password: string
@@ -101,7 +111,7 @@ interface ClientDashboardProps {
   onLockOwner: () => void;
 }
 
-type DashboardTab = 'clients' | 'templates' | 'themes' | 'pricing';
+type DashboardTab = 'clients' | 'templates' | 'themes';
 
 export function ClientDashboard({
   clients,
@@ -114,7 +124,7 @@ export function ClientDashboard({
   onCreateFromType,
   onCreateFromTemplate,
   onDuplicateClient,
-  onToggleClientActive,
+  onChangeClientMenuStatus,
   onDeleteClients,
   onRestoreFromTrash,
   onPermanentDelete,
@@ -122,6 +132,7 @@ export function ClientDashboard({
   onOpenClientQr,
   onSaveTemplateSettings,
   onApplyPaletteToClient,
+  onApplyCustomColorsToClient,
   onBackupRestored,
   onUpdateOwnerPassword,
   onLockOwner,
@@ -140,6 +151,9 @@ export function ClientDashboard({
   const [customizingTemplate, setCustomizingTemplate] = useState<MenuTemplate | null>(
     null
   );
+  const [themesViewMode, setThemesViewMode] = useState<'selective' | 'palettes'>(
+    'selective'
+  );
   const [selectedPalette, setSelectedPalette] = useState<ColorPalettePreset>(
     COLOR_PALETTES_LIBRARY[0]
   );
@@ -148,11 +162,24 @@ export function ClientDashboard({
     clients[0]?.id || clients[0]?.shortCode || ''
   );
   const [paletteAppliedNotice, setPaletteAppliedNotice] = useState(false);
+  const [activeSelectivePart, setActiveSelectivePart] =
+    useState<SelectiveColorPartKey | null>('heroOverlay');
+  const [selectiveDraftColors, setSelectiveDraftColors] = useState<TemplateColors>(() => {
+    const target = clients[0];
+    if (!target) {
+      return buildDefaultTemplateSettings('custom', 'black-gold').colors;
+    }
+    return (
+      target.templateSettings?.colors ||
+      buildDefaultTemplateSettings(target.templateId || 'custom', target.theme).colors
+    );
+  });
+  const [selectiveSaving, setSelectiveSaving] = useState(false);
+  const [selectiveSavedNotice, setSelectiveSavedNotice] = useState(false);
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [fixingNoticeId, setFixingNoticeId] = useState<string | null>(null);
 
-  const [sellerWa, setSellerWa] = useState(getSellerWhatsapp);
   const [newOwnerPw, setNewOwnerPw] = useState('');
   const [pwSaved, setPwSaved] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
@@ -165,11 +192,41 @@ export function ClientDashboard({
     filename: string;
     sql: string;
   } | null>(null);
+  const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
+  const [statusToastMsg, setStatusToastMsg] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
   const [backupBannerMsg, setBackupBannerMsg] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
   const restoreFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleRowMenuStatusChange = async (
+    clientKey: string,
+    nextStatus: MenuStatus
+  ) => {
+    setStatusUpdatingId(clientKey);
+    try {
+      const res = await onChangeClientMenuStatus(clientKey, nextStatus);
+      if (res.ok) {
+        setStatusToastMsg({
+          type: 'success',
+          text: 'تم تحديث حالة المنيو بنجاح',
+        });
+        window.setTimeout(() => setStatusToastMsg(null), 3200);
+      } else {
+        setStatusToastMsg({
+          type: 'error',
+          text: res.error || 'تعذر تحديث حالة المنيو',
+        });
+      }
+    } finally {
+      setStatusUpdatingId(null);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -187,6 +244,26 @@ export function ClientDashboard({
       active = false;
     };
   }, []);
+
+  const resolvedTargetClient =
+    clients.find((c) => (c.id || c.shortCode) === paletteTargetClientKey) ||
+    clients[0] ||
+    null;
+
+  useEffect(() => {
+    if (!resolvedTargetClient) return;
+    const targetKey = resolvedTargetClient.id || resolvedTargetClient.shortCode || '';
+    if (targetKey && targetKey !== paletteTargetClientKey) {
+      setPaletteTargetClientKey(targetKey);
+    }
+    const baseColors =
+      resolvedTargetClient.templateSettings?.colors ||
+      buildDefaultTemplateSettings(
+        resolvedTargetClient.templateId || 'custom',
+        resolvedTargetClient.theme
+      ).colors;
+    setSelectiveDraftColors(baseColors);
+  }, [resolvedTargetClient, paletteTargetClientKey]);
 
   const filteredClients = clients.filter((c) => {
     const q = searchQuery.trim().toLowerCase();
@@ -350,30 +427,6 @@ export function ClientDashboard({
     }
   };
 
-  const handleSellerWaChange = (val: string) => {
-    setSellerWa(val);
-    setSellerWhatsapp(val);
-  };
-
-  const buildPlanWhatsAppHref = (planKey: 'Basic' | 'Pro' | 'Premium') => {
-    const digitsOnly = sellerWa.replace(/\D/g, '');
-    let waNum = digitsOnly;
-    if (waNum.startsWith('0') && waNum.length === 11) {
-      waNum = `20${waNum.slice(1)}`;
-    }
-    const msg =
-      lang === 'ar'
-        ? `السلام عليكم، أريد باقة ${
-            planKey === 'Basic'
-              ? 'الأساسية (500 جنيه)'
-              : planKey === 'Pro'
-              ? 'الاحترافية (1000 جنيه)'
-              : 'المميزة (2000 جنيه)'
-          } لمطعمي — I want the ${planKey} Plan for my restaurant`
-        : `I want the ${planKey} Plan for my restaurant`;
-    return `https://wa.me/${waNum}?text=${encodeURIComponent(msg)}`;
-  };
-
   const templateGroups: Array<{
     key: MenuTemplate['group'];
     label: string;
@@ -382,62 +435,6 @@ export function ClientDashboard({
     { key: 'cafes', label: copy.groupCafes },
     { key: 'fast-food', label: copy.groupFastFood },
     { key: 'sweets', label: copy.groupSweets },
-  ];
-
-  const pricingPlans = [
-    {
-      key: 'Basic' as const,
-      nameAr: 'أساسي',
-      nameEn: 'Basic',
-      price: '500',
-      featuresAr: ['منيو واحد', 'حتى 20 صنف', 'لغة واحدة'],
-      featuresEn: ['1 Menu', '20 Items', '1 Language'],
-      featured: false,
-    },
-    {
-      key: 'Pro' as const,
-      nameAr: 'احترافي',
-      nameEn: 'Pro',
-      price: '1000',
-      featuresAr: [
-        'منيو واحد',
-        'أصناف غير محدودة',
-        'لغتين (عربي + إنجليزي)',
-        'رمز QR للطباعة',
-        'اختيار ألوان المنيو',
-      ],
-      featuresEn: [
-        '1 Menu',
-        'Unlimited Items',
-        '2 Languages (AR + EN)',
-        'QR Code',
-        'Color Choice',
-      ],
-      featured: true,
-    },
-    {
-      key: 'Premium' as const,
-      nameAr: 'مميز',
-      nameEn: 'Premium',
-      price: '2000',
-      featuresAr: [
-        '3 منيوهات',
-        'أصناف غير محدودة',
-        'لغتين (عربي + إنجليزي)',
-        'رمز QR للطباعة',
-        'تحسين الصور تلقائياً',
-        'دعم فني أولوية قصوى',
-      ],
-      featuresEn: [
-        '3 Menus',
-        'Unlimited Items',
-        '2 Languages (AR + EN)',
-        'QR Code',
-        'Auto Image Fix',
-        'Priority Support',
-      ],
-      featured: false,
-    },
   ];
 
   return (
@@ -486,17 +483,6 @@ export function ClientDashboard({
             }`}
           >
             {copy.navThemeLibrary}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('pricing')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              activeTab === 'pricing'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            {copy.navPricing}
           </button>
         </nav>
 
@@ -668,6 +654,23 @@ export function ClientDashboard({
               </div>
             )}
 
+            {statusToastMsg && (
+              <div
+                className={`px-4 py-3 rounded-xl border text-sm font-extrabold flex items-center gap-2 ${
+                  statusToastMsg.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-red-50 border-red-200 text-red-800'
+                }`}
+              >
+                {statusToastMsg.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                )}
+                <span>{statusToastMsg.text}</span>
+              </div>
+            )}
+
             {showTrashView ? (
               /* 7-DAY TRASH PANEL */
               <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden shadow-xs">
@@ -804,7 +807,8 @@ export function ClientDashboard({
                           const preset = getPresetByType(
                             client.restaurantType || 'restaurant'
                           );
-                          const isActive = client.isActive !== false;
+                          const clientMenuStatus = resolveMenuStatus(client);
+                          const isActive = clientMenuStatus === 'active';
                           const clientKey = client.id || code;
                           const isChecked = selectedIds.includes(clientKey);
 
@@ -936,11 +940,21 @@ export function ClientDashboard({
 
                               <td className="py-3.5 px-4 whitespace-nowrap">
                                 <span
-                                  className={`text-xs font-extrabold ${
-                                    isActive ? 'text-emerald-700' : 'text-red-600'
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-extrabold ${
+                                    clientMenuStatus === 'active'
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : clientMenuStatus === 'paused'
+                                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                      : 'bg-red-50 text-red-700 border border-red-200'
                                   }`}
                                 >
-                                  {isActive ? copy.statusActive : copy.statusExpired}
+                                  <span>
+                                    {clientMenuStatus === 'active'
+                                      ? '🟢 شغال'
+                                      : clientMenuStatus === 'paused'
+                                      ? '🟡 متوقف مؤقتاً'
+                                      : '🔴 مغلق'}
+                                  </span>
                                 </span>
                               </td>
 
@@ -976,10 +990,39 @@ export function ClientDashboard({
                                     <span>{copy.duplicateBtn}</span>
                                   </button>
 
+                                  <select
+                                    aria-label="حالة المنيو"
+                                    disabled={statusUpdatingId === clientKey}
+                                    value={clientMenuStatus}
+                                    onChange={(e) =>
+                                      void handleRowMenuStatusChange(
+                                        clientKey,
+                                        e.target.value as MenuStatus
+                                      )
+                                    }
+                                    className={`h-8 px-2 rounded-lg border text-xs font-bold cursor-pointer disabled:opacity-60 ${
+                                      clientMenuStatus === 'active'
+                                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                        : clientMenuStatus === 'paused'
+                                        ? 'border-amber-300 bg-amber-50 text-amber-800'
+                                        : 'border-red-300 bg-red-50 text-red-800'
+                                    }`}
+                                  >
+                                    <option value="active">🟢 شغال</option>
+                                    <option value="paused">🟡 متوقف مؤقتاً</option>
+                                    <option value="closed">🔴 مغلق</option>
+                                  </select>
+
                                   <button
                                     type="button"
-                                    onClick={() => onToggleClientActive(clientKey)}
-                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                                    disabled={statusUpdatingId === clientKey}
+                                    onClick={() =>
+                                      void handleRowMenuStatusChange(
+                                        clientKey,
+                                        isActive ? 'closed' : 'active'
+                                      )
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                                       isActive
                                         ? 'border-amber-200 text-amber-800 hover:bg-amber-50'
                                         : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
@@ -1181,258 +1224,355 @@ export function ClientDashboard({
           </div>
         )}
 
-        {/* TAB 2B: GLOBAL THEME LIBRARY (32+ PALETTES + LIVE PREVIEW) */}
+        {/* TAB 2B: الهوية البصرية وتخصيص الألوان (تخصيص الأجزاء + مكتبة الباليتات) */}
         {activeTab === 'themes' && (
           <div className="space-y-6">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
               <div>
                 <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 flex items-center gap-2.5">
                   <Palette className="w-7 h-7 text-slate-900" />
-                  <span>{copy.themeLibraryTitle}</span>
+                  <span>
+                    {isRtl
+                      ? 'الهوية البصرية وتخصيص الألوان'
+                      : copy.themeLibraryTitle}
+                  </span>
                 </h1>
-                <p className="mt-1 text-sm text-slate-600">{copy.themeLibrarySubtitle}</p>
+                <p className="mt-1 text-sm text-slate-600">
+                  {themesViewMode === 'selective'
+                    ? isRtl
+                      ? 'غيّر لون كل جزء لوحده بدرجاته من فاتح لغامق وشوف النتيجة فوراً في المعاينة'
+                      : 'Customize each section color and shade independently with live mobile preview'
+                    : copy.themeLibrarySubtitle}
+                </p>
               </div>
 
-              {clients.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-xl border border-slate-200">
-                  <span className="text-xs font-bold text-slate-600 px-1">
-                    {copy.selectTargetMenuLabel}
-                  </span>
-                  <select
-                    value={paletteTargetClientKey || (clients[0].id || clients[0].shortCode || '')}
-                    onChange={(e) => setPaletteTargetClientKey(e.target.value)}
-                    className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold"
-                  >
-                    {clients.map((c) => {
-                      const key = c.id || c.shortCode || '';
-                      return (
-                        <option key={key} value={key}>
-                          {isRtl
-                            ? c.restaurantNameAr || c.restaurantNameEn
-                            : c.restaurantNameEn || c.restaurantNameAr}
-                        </option>
-                      );
-                    })}
-                  </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center p-1 rounded-xl bg-white border border-slate-200 shadow-xs">
                   <button
                     type="button"
-                    onClick={async () => {
-                      const targetKey =
+                    onClick={() => setThemesViewMode('selective')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                      themesViewMode === 'selective'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {isRtl ? 'تخصيص ألوان الأجزاء' : 'Customize Each Part'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setThemesViewMode('palettes')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                      themesViewMode === 'palettes'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {isRtl ? 'مكتبة الباليتات الجاهزة' : 'Preset Palettes'}
+                  </button>
+                </div>
+
+                {clients.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-xl border border-slate-200">
+                    <span className="text-xs font-bold text-slate-600 px-1">
+                      {copy.selectTargetMenuLabel}
+                    </span>
+                    <select
+                      value={
                         paletteTargetClientKey ||
                         clients[0].id ||
                         clients[0].shortCode ||
-                        '';
-                      if (!targetKey) return;
-                      await onApplyPaletteToClient(targetKey, selectedPalette);
-                      setPaletteAppliedNotice(true);
-                      setTimeout(() => setPaletteAppliedNotice(false), 2500);
-                    }}
-                    className="h-9 px-4 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                  >
-                    {paletteAppliedNotice ? copy.menuSavedSuccess : copy.applyToCurrentMenuBtn}
-                  </button>
-                </div>
-              )}
+                        ''
+                      }
+                      onChange={(e) => setPaletteTargetClientKey(e.target.value)}
+                      className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold"
+                    >
+                      {clients.map((c) => {
+                        const key = c.id || c.shortCode || '';
+                        return (
+                          <option key={key} value={key}>
+                            {isRtl
+                              ? c.restaurantNameAr || c.restaurantNameEn
+                              : c.restaurantNameEn || c.restaurantNameAr}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    {themesViewMode === 'selective' ? (
+                      <button
+                        type="button"
+                        disabled={selectiveSaving}
+                        onClick={async () => {
+                          const targetKey =
+                            paletteTargetClientKey ||
+                            clients[0].id ||
+                            clients[0].shortCode ||
+                            '';
+                          if (!targetKey || !onApplyCustomColorsToClient) return;
+                          setSelectiveSaving(true);
+                          try {
+                            await onApplyCustomColorsToClient(
+                              targetKey,
+                              selectiveDraftColors
+                            );
+                            setSelectiveSavedNotice(true);
+                            setTimeout(() => setSelectiveSavedNotice(false), 2600);
+                          } finally {
+                            setSelectiveSaving(false);
+                          }
+                        }}
+                        className="h-9 px-4 rounded-lg bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                      >
+                        {selectiveSavedNotice
+                          ? isRtl
+                            ? 'تم حفظ ألوان الأجزاء'
+                            : 'Section colors saved'
+                          : isRtl
+                            ? 'حفظ ألوان الأجزاء'
+                            : 'Save Section Colors'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const targetKey =
+                            paletteTargetClientKey ||
+                            clients[0].id ||
+                            clients[0].shortCode ||
+                            '';
+                          if (!targetKey) return;
+                          await onApplyPaletteToClient(targetKey, selectedPalette);
+                          setPaletteAppliedNotice(true);
+                          setTimeout(() => setPaletteAppliedNotice(false), 2500);
+                        }}
+                        className="h-9 px-4 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                      >
+                        {paletteAppliedNotice
+                          ? copy.menuSavedSuccess
+                          : copy.applyToCurrentMenuBtn}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <div className="lg:col-span-6 space-y-4">
-                <div className="flex flex-wrap gap-1.5">
-                  {(['all', 'luxury', 'grill', 'cafe', 'fresh', 'vibrant', 'minimal'] as const).map(
-                    (cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setPaletteCategory(cat)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-bold capitalize cursor-pointer ${
-                          paletteCategory === cat
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        {cat}
-                      </button>
-                    )
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[680px] overflow-y-auto custom-scrollbar pe-1">
-                  {COLOR_PALETTES_LIBRARY.filter(
-                    (p) => paletteCategory === 'all' || p.category === paletteCategory
-                  ).map((pal) => {
-                    const isSelected = selectedPalette.id === pal.id;
-                    return (
-                      <button
-                        key={pal.id}
-                        type="button"
-                        onClick={() => setSelectedPalette(pal)}
-                        className={`p-3 rounded-xl border text-start transition-all cursor-pointer flex items-center justify-between gap-2 ${
-                          isSelected
-                            ? 'border-slate-900 bg-slate-900 text-white shadow-md'
-                            : 'border-slate-200 bg-white hover:border-slate-400 text-slate-900'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-extrabold truncate">
-                            {isRtl ? pal.nameAr : pal.nameEn}
-                          </div>
-                          <div
-                            className={`text-[10px] capitalize ${
-                              isSelected ? 'text-slate-300' : 'text-slate-500'
-                            }`}
-                          >
-                            {pal.category}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          <span
-                            className="w-5 h-5 rounded-md border border-black/15"
-                            style={{ backgroundColor: pal.background }}
-                          />
-                          <span
-                            className="w-5 h-5 rounded-md border border-black/15"
-                            style={{ backgroundColor: pal.primary }}
-                          />
-                          <span
-                            className="w-5 h-5 rounded-md border border-black/15"
-                            style={{ backgroundColor: pal.button }}
-                          />
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="lg:col-span-6 rounded-2xl overflow-hidden border border-slate-300 shadow-lg bg-white max-h-[730px] overflow-y-auto custom-scrollbar">
-                {(() => {
-                  const targetMenu =
-                    clients.find(
-                      (c) => (c.id || c.shortCode) === paletteTargetClientKey
-                    ) || clients[0];
-                  if (!targetMenu) return null;
-                  const baseSettings =
-                    targetMenu.templateSettings ||
-                    buildDefaultTemplateSettings(
-                      targetMenu.templateId || 'palette-preview',
-                      targetMenu.theme
-                    );
-                  const previewSettings: TemplateSettings = {
-                    ...baseSettings,
-                    colors: {
-                      primary: selectedPalette.primary,
-                      secondary: selectedPalette.secondary,
-                      background: selectedPalette.background,
-                      text: selectedPalette.text,
-                      button: selectedPalette.button,
-                      paletteId: selectedPalette.id,
-                    },
-                    backgrounds: {
-                      ...baseSettings.backgrounds,
-                      menuBackgroundColor: selectedPalette.background,
-                    },
-                  };
-                  return (
-                    <CustomerMenuView
-                      menu={{
-                        ...targetMenu,
-                        menuBgColor: selectedPalette.background,
-                        templateSettings: previewSettings,
-                      }}
+            {/* Enforce LTR on split grid so Controls sit on the LEFT and Live Mobile Phone Mockup sits visually on the RIGHT */}
+            <div
+              dir="ltr"
+              className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
+            >
+              <div
+                dir={isRtl ? 'rtl' : 'ltr'}
+                className="lg:col-span-6 space-y-4"
+              >
+                {themesViewMode === 'selective' ? (
+                  resolvedTargetClient ? (
+                    <SelectivePartColorsEditor
+                      menu={resolvedTargetClient}
+                      colors={selectiveDraftColors}
                       lang={lang}
-                      onChangeLang={onChangeLang}
-                      shortCode={`palette-live-${selectedPalette.id}`}
-                      customSettingsOverride={previewSettings}
+                      activePart={activeSelectivePart}
+                      onSelectPart={setActiveSelectivePart}
+                      onChangeColors={setSelectiveDraftColors}
                     />
-                  );
-                })()}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 3: PRICING PLANS INSIDE THE TOOL */}
-        {activeTab === 'pricing' && (
-          <div className="space-y-7">
-            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-              <div>
-                <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
-                  {copy.pricingTitle}
-                </h1>
-                <p className="mt-1 text-sm text-slate-600">{copy.pricingSubtitle}</p>
-              </div>
-
-              <div className="w-full md:w-72">
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {copy.sellerWhatsappLabel}
-                </label>
-                <input
-                  type="tel"
-                  dir="ltr"
-                  value={sellerWa}
-                  onChange={(e) => handleSellerWaChange(e.target.value)}
-                  className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-slate-900"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              {pricingPlans.map((plan) => (
-                <div
-                  key={plan.key}
-                  className={`rounded-2xl p-6 flex flex-col justify-between border transition-shadow ${
-                    plan.featured
-                      ? 'bg-slate-900 text-white border-slate-900 shadow-xl'
-                      : 'bg-white text-slate-900 border-slate-200 shadow-xs'
-                  }`}
-                >
-                  <div>
-                    <h2 className="text-xl font-extrabold">
-                      {isRtl ? plan.nameAr : plan.nameEn}
-                    </h2>
-                    <div className="mt-3 flex items-baseline gap-1.5">
-                      <span className="text-4xl font-extrabold tabular-nums">
-                        {plan.price}
-                      </span>
-                      <span
-                        className={`text-sm font-bold ${
-                          plan.featured ? 'text-amber-400' : 'text-slate-500'
-                        }`}
-                      >
-                        {copy.currency}
-                      </span>
+                  ) : (
+                    <div className="rounded-2xl bg-white border border-slate-200 p-8 text-center text-sm text-slate-600">
+                      {isRtl
+                        ? 'أضف منيو أولاً لتخصيص ألوان أجزائه'
+                        : 'Create a menu first to customize its section colors'}
+                    </div>
+                  )
+                ) : (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          'all',
+                          'luxury',
+                          'grill',
+                          'cafe',
+                          'fresh',
+                          'vibrant',
+                          'minimal',
+                        ] as const
+                      ).map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setPaletteCategory(cat)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold capitalize cursor-pointer ${
+                            paletteCategory === cat
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      ))}
                     </div>
 
-                    <ul className="mt-6 space-y-2.5 text-sm">
-                      {(isRtl ? plan.featuresAr : plan.featuresEn).map((feat) => (
-                        <li key={feat} className="flex items-center gap-2">
-                          <Check
-                            className={`w-4 h-4 shrink-0 ${
-                              plan.featured ? 'text-amber-400' : 'text-emerald-600'
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[680px] overflow-y-auto custom-scrollbar pe-1">
+                      {COLOR_PALETTES_LIBRARY.filter(
+                        (p) =>
+                          paletteCategory === 'all' || p.category === paletteCategory
+                      ).map((pal) => {
+                        const isSelected = selectedPalette.id === pal.id;
+                        return (
+                          <button
+                            key={pal.id}
+                            type="button"
+                            onClick={() => setSelectedPalette(pal)}
+                            className={`p-3 rounded-xl border text-start transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                              isSelected
+                                ? 'border-slate-900 bg-slate-900 text-white shadow-md'
+                                : 'border-slate-200 bg-white hover:border-slate-400 text-slate-900'
                             }`}
-                          />
-                          <span>{feat}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-extrabold truncate">
+                                {isRtl ? pal.nameAr : pal.nameEn}
+                              </div>
+                              <div
+                                className={`text-[10px] capitalize ${
+                                  isSelected ? 'text-slate-300' : 'text-slate-500'
+                                }`}
+                              >
+                                {pal.category}
+                              </div>
+                            </div>
 
-                  <a
-                    href={buildPlanWhatsAppHref(plan.key)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`mt-8 w-full py-3.5 px-4 rounded-xl font-extrabold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
-                      plan.featured
-                        ? 'bg-[#16A34A] hover:bg-[#15803D] text-white'
-                        : 'bg-slate-900 hover:bg-slate-800 text-white'
-                    }`}
-                  >
-                    <MessageCircle className="w-4 h-4 shrink-0" />
-                    <span>{copy.orderPlanWhatsapp}</span>
-                  </a>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span
+                                className="w-5 h-5 rounded-md border border-black/15"
+                                style={{ backgroundColor: pal.background }}
+                              />
+                              <span
+                                className="w-5 h-5 rounded-md border border-black/15"
+                                style={{ backgroundColor: pal.primary }}
+                              />
+                              <span
+                                className="w-5 h-5 rounded-md border border-black/15"
+                                style={{ backgroundColor: pal.button }}
+                              />
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Right Column: Live Mobile Phone Mockup */}
+              <div
+                dir={isRtl ? 'rtl' : 'ltr'}
+                className="lg:col-span-6 flex flex-col items-center lg:sticky lg:top-24"
+              >
+                {themesViewMode === 'selective' && activeSelectivePart && (
+                  <div className="mb-2.5 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-extrabold">
+                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                    <span>
+                      {(() => {
+                        const def = SELECTIVE_COLOR_PARTS.find(
+                          (p) => p.key === activeSelectivePart
+                        );
+                        return isRtl
+                          ? `الجزء المحدد في المعاينة: ${def?.labelAr || ''}`
+                          : `Highlighted part: ${def?.labelEn || ''}`;
+                      })()}
+                    </span>
+                  </div>
+                )}
+
+                <div className="w-full max-w-[390px] rounded-[2.25rem] border-[6px] border-slate-900 bg-slate-900 shadow-2xl overflow-hidden">
+                  <div className="h-5 bg-slate-900 flex items-center justify-center">
+                    <div className="w-16 h-1.5 rounded-full bg-slate-700" />
+                  </div>
+                  <div className="max-h-[700px] overflow-y-auto custom-scrollbar bg-white">
+                    {(() => {
+                      const targetMenu = resolvedTargetClient;
+                      if (!targetMenu) return null;
+                      const baseSettings =
+                        targetMenu.templateSettings ||
+                        buildDefaultTemplateSettings(
+                          targetMenu.templateId || 'palette-preview',
+                          targetMenu.theme
+                        );
+
+                      if (themesViewMode === 'selective') {
+                        const previewSettings: TemplateSettings = {
+                          ...baseSettings,
+                          colors: selectiveDraftColors,
+                          backgrounds: {
+                            ...baseSettings.backgrounds,
+                            menuBackgroundColor:
+                              selectiveDraftColors.pageBg ||
+                              selectiveDraftColors.background ||
+                              baseSettings.backgrounds?.menuBackgroundColor,
+                          },
+                        };
+                        const previewMenuWithFallback: MenuData = {
+                          ...targetMenu,
+                          subtitleAr:
+                            targetMenu.subtitleAr ||
+                            targetMenu.subtitleEn ||
+                            'أشهى المأكولات والمشروبات الطازجة يومياً',
+                          subtitleEn:
+                            targetMenu.subtitleEn ||
+                            targetMenu.subtitleAr ||
+                            'Freshly prepared signature dishes daily',
+                          menuBgColor:
+                            selectiveDraftColors.pageBg ||
+                            selectiveDraftColors.background ||
+                            targetMenu.menuBgColor,
+                          templateSettings: previewSettings,
+                        };
+                        return (
+                          <CustomerMenuView
+                            menu={previewMenuWithFallback}
+                            lang={lang}
+                            onChangeLang={onChangeLang}
+                            shortCode={`selective-live-${targetMenu.shortCode || targetMenu.id || 'preview'}`}
+                            customSettingsOverride={previewSettings}
+                            highlightedPart={activeSelectivePart}
+                          />
+                        );
+                      }
+
+                      const previewSettings: TemplateSettings = {
+                        ...baseSettings,
+                        colors: {
+                          primary: selectedPalette.primary,
+                          secondary: selectedPalette.secondary,
+                          background: selectedPalette.background,
+                          text: selectedPalette.text,
+                          button: selectedPalette.button,
+                          paletteId: selectedPalette.id,
+                        },
+                        backgrounds: {
+                          ...baseSettings.backgrounds,
+                          menuBackgroundColor: selectedPalette.background,
+                        },
+                      };
+                      return (
+                        <CustomerMenuView
+                          menu={{
+                            ...targetMenu,
+                            menuBgColor: selectedPalette.background,
+                            templateSettings: previewSettings,
+                          }}
+                          lang={lang}
+                          onChangeLang={onChangeLang}
+                          shortCode={`palette-live-${selectedPalette.id}`}
+                          customSettingsOverride={previewSettings}
+                        />
+                      );
+                    })()}
+                  </div>
                 </div>
-              ))}
+              </div>
             </div>
           </div>
         )}

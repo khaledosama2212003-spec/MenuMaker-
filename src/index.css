@@ -3,40 +3,29 @@
 @layer base {
   html {
     scroll-behavior: smooth;
-    -webkit-tap-highlight-color: transparent;
   }
 
   body {
-    font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, sans-serif;
-    background-color: #f4f5f7;
-    color: #0f172a;
     margin: 0;
-  }
-
-  [dir="rtl"] body,
-  [dir="rtl"] {
-    font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  }
-
-  [dir="ltr"] body,
-  [dir="ltr"] {
-    font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, sans-serif;
+    background-color: #f8fafc;
+    color: #0f172a;
+    font-family: 'Cairo', 'Tajawal', system-ui, -apple-system, sans-serif;
   }
 }
 
 .font-ar {
-  font-family: 'Cairo', system-ui, sans-serif;
+  font-family: 'Cairo', 'Tajawal', system-ui, -apple-system, sans-serif;
 }
 
 .font-en {
-  font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes welcomeFadeIn {
+@keyframes welcomeFade {
   from {
     opacity: 0;
     transform: translateY(6px);
@@ -48,10 +37,9 @@
 }
 
 .animate-welcome-fade {
-  animation: welcomeFadeIn 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: welcomeFade 0.35s ease-out forwards;
 }
 
-/* Custom sleek scrollbars */
 .custom-scrollbar::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -62,27 +50,16 @@
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.35);
+  background: rgba(100, 116, 139, 0.3);
   border-radius: 9999px;
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.6);
+  background: rgba(100, 116, 139, 0.55);
 }
 
-/* Owner Print Menu as PDF styling */
 @media print {
   .no-print {
     display: none !important;
-  }
-  body {
-    background: #ffffff !important;
-  }
-  .print-full {
-    max-width: 100% !important;
-    width: 100% !important;
-    border: none !important;
-    box-shadow: none !important;
-    border-radius: 0 !important;
   }
 }

@@ -19,6 +19,7 @@ import {
   EnglishFontId,
   Language,
   MenuData,
+  SelectiveColorPartKey,
   TemplateCardStyle,
   TemplateSectionId,
   TemplateSettings,
@@ -33,12 +34,14 @@ import {
   ENGLISH_FONT_OPTIONS,
   buildDefaultTemplateSettings,
 } from '../utils/themeLibrary';
+import { SELECTIVE_COLOR_PARTS } from '../utils/colorUtils';
 import {
   deleteImageFromCloudinaryAndDb,
   optimizeCloudinaryUrl,
   uploadToCloudinary,
 } from '../utils/cloudinary';
 import { CustomerMenuView } from './CustomerMenuView';
+import { SelectivePartColorsEditor } from './SelectivePartColorsEditor';
 
 interface TemplateCustomizerModalProps {
   isOpen: boolean;
@@ -78,6 +81,8 @@ export function TemplateCustomizerModal({
 
   const [tab, setTab] = useState<CustomizerTab>('colors');
   const [settings, setSettings] = useState<TemplateSettings>(initialSettings);
+  const [activeColorPart, setActiveColorPart] =
+    useState<SelectiveColorPartKey>('heroOverlay');
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
   const [uploadingField, setUploadingField] = useState<'brand' | 'menu' | null>(null);
   const [saving, setSaving] = useState(false);
@@ -174,6 +179,21 @@ export function TemplateCustomizerModal({
 
   const livePreviewMenu: MenuData = {
     ...previewMenu,
+    subtitleAr:
+      previewMenu.subtitleAr ||
+      (activeColorPart === 'restaurantSubtitle' && tab === 'colors'
+        ? 'أشهى المأكولات والمشروبات الطازجة'
+        : previewMenu.subtitleAr),
+    subtitleEn:
+      previewMenu.subtitleEn ||
+      (activeColorPart === 'restaurantSubtitle' && tab === 'colors'
+        ? 'Fresh & Delicious Cuisine'
+        : previewMenu.subtitleEn),
+    addressAr:
+      previewMenu.addressAr ||
+      (activeColorPart === 'bottomBarBg' && tab === 'colors'
+        ? 'القاهرة - مصر الجديدة'
+        : previewMenu.addressAr),
     brandBgImage:
       settings.backgrounds.brandBackgroundImage ?? previewMenu.brandBgImage,
     menuBgMode:
@@ -181,9 +201,13 @@ export function TemplateCustomizerModal({
     menuBgImage:
       settings.backgrounds.menuBackgroundImage ?? previewMenu.menuBgImage,
     menuBgColor:
-      settings.backgrounds.menuBackgroundColor ?? previewMenu.menuBgColor,
+      settings.colors.pageBg ||
+      settings.backgrounds.menuBackgroundColor ||
+      previewMenu.menuBgColor,
     templateSettings: settings,
   };
+
+  const activePartDef = SELECTIVE_COLOR_PARTS.find((p) => p.key === activeColorPart);
 
   return (
     <div
@@ -247,10 +271,16 @@ export function TemplateCustomizerModal({
           </div>
         )}
 
-        {/* Split Controls + Live Preview */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12">
+        {/* Split Controls (Left) + Live Mobile Mockup Preview (Right) */}
+        <div
+          dir="ltr"
+          className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12"
+        >
           {/* Left Controls */}
-          <div className="lg:col-span-5 border-e border-slate-200 flex flex-col min-h-0 bg-slate-50/40">
+          <div
+            dir={isRtl ? 'rtl' : 'ltr'}
+            className="lg:col-span-6 border-e border-slate-200 flex flex-col min-h-0 bg-slate-50/40"
+          >
             <div className="p-2.5 border-b border-slate-200 bg-white flex flex-wrap gap-1.5 shrink-0">
               {(
                 [
@@ -278,9 +308,30 @@ export function TemplateCustomizerModal({
             </div>
 
             <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-5">
-              {/* TAB: COLORS + 32 PALETTES */}
+              {/* TAB: SELECTIVE PER-SECTION COLORS + GLOBAL COLORS + 32 PALETTES */}
               {tab === 'colors' && (
-                <div className="space-y-4">
+                <div className="space-y-5">
+                  <SelectivePartColorsEditor
+                    menu={previewMenu}
+                    colors={settings.colors}
+                    lang={lang}
+                    activePart={activeColorPart}
+                    onSelectPart={setActiveColorPart}
+                    onChangeColors={(nextColors) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        colors: nextColors,
+                      }))
+                    }
+                  />
+
+                  <div className="space-y-2 pt-2 border-t border-slate-200">
+                    <h4 className="text-xs font-extrabold text-slate-700">
+                      {isRtl
+                        ? 'الألوان العامة والأساسية للمنيو'
+                        : 'Global Primary & Base Colors'}
+                    </h4>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {(
                       [
@@ -837,16 +888,36 @@ export function TemplateCustomizerModal({
             </div>
           </div>
 
-          {/* Right Instant Live Preview */}
-          <div className="lg:col-span-7 bg-slate-200/80 overflow-y-auto custom-scrollbar p-3 sm:p-5">
-            <div className="max-w-3xl mx-auto rounded-2xl overflow-hidden shadow-xl border border-slate-300">
-              <CustomerMenuView
-                menu={livePreviewMenu}
-                lang={lang}
-                onChangeLang={onChangeLang}
-                shortCode={`tpl-preview-${settings.template_id}`}
-                customSettingsOverride={settings}
-              />
+          {/* Right Instant Mobile Mockup Live Preview */}
+          <div
+            dir={isRtl ? 'rtl' : 'ltr'}
+            className="lg:col-span-6 bg-slate-200/80 overflow-y-auto custom-scrollbar p-3 sm:p-5 flex flex-col items-center"
+          >
+            {tab === 'colors' && activePartDef && (
+              <div className="mb-3 px-3.5 py-1.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-xs font-extrabold shadow-xs flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full border-2 border-dashed border-amber-600 shrink-0" />
+                <span>
+                  {isRtl ? 'الجزء المحدد في المعاينة:' : 'Highlighted Part:'}{' '}
+                  {isRtl ? activePartDef.labelAr : activePartDef.labelEn}
+                </span>
+              </div>
+            )}
+
+            <div className="w-full max-w-[390px] mx-auto rounded-[2.25rem] border-[6px] border-slate-900 shadow-2xl overflow-hidden bg-slate-950 flex flex-col">
+              {/* Phone Top Bezel Notch */}
+              <div className="h-6 bg-slate-900 flex items-center justify-center shrink-0">
+                <div className="w-20 h-3 rounded-full bg-slate-800" />
+              </div>
+              <div className="max-h-[68vh] overflow-y-auto custom-scrollbar">
+                <CustomerMenuView
+                  menu={livePreviewMenu}
+                  lang={lang}
+                  onChangeLang={onChangeLang}
+                  shortCode={`tpl-preview-${settings.template_id}`}
+                  customSettingsOverride={settings}
+                  highlightedPart={tab === 'colors' ? activeColorPart : null}
+                />
+              </div>
             </div>
           </div>
         </div>

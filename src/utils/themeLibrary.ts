@@ -3,6 +3,7 @@ import {
   EnglishFontId,
   MenuData,
   MenuTemplate,
+  SelectiveColorPartKey,
   TemplateSectionId,
   TemplateSettings,
   ThemeId,
@@ -232,6 +233,7 @@ export interface ResolvedMenuAppearance {
   heroBackgroundImage: string;
   menuBackgroundImage: string;
   menuBackgroundMode: 'solid' | 'brand' | 'custom';
+  partColors: Partial<Record<SelectiveColorPartKey, string>>;
 }
 
 export function resolveMenuAppearance(
@@ -245,11 +247,30 @@ export function resolveMenuAppearance(
 
   // If customer explicitly picked one of the 4 customer themes, honor that palette
   const colors = !forceUseSelectedTheme && ts?.colors ? ts.colors : null;
+  const partColors: Partial<Record<SelectiveColorPartKey, string>> = colors
+    ? {
+        ...(colors.heroOverlay ? { heroOverlay: colors.heroOverlay } : {}),
+        ...(colors.restaurantName ? { restaurantName: colors.restaurantName } : {}),
+        ...(colors.restaurantSubtitle
+          ? { restaurantSubtitle: colors.restaurantSubtitle }
+          : {}),
+        ...(colors.installBtnBg ? { installBtnBg: colors.installBtnBg } : {}),
+        ...(colors.installBtnText ? { installBtnText: colors.installBtnText } : {}),
+        ...(colors.categoryTitle ? { categoryTitle: colors.categoryTitle } : {}),
+        ...(colors.itemCardBg ? { itemCardBg: colors.itemCardBg } : {}),
+        ...(colors.itemName ? { itemName: colors.itemName } : {}),
+        ...(colors.priceColor ? { priceColor: colors.priceColor } : {}),
+        ...(colors.bottomBarBg ? { bottomBarBg: colors.bottomBarBg } : {}),
+        ...(colors.pageBg ? { pageBg: colors.pageBg } : {}),
+      }
+    : {};
+
   const bgHex =
+    partColors.pageBg ||
     (!forceUseSelectedTheme && menu.menuBgColor?.trim()) ||
     colors?.background ||
     baseTheme.canvasBg;
-  const isDark = colors ? isHexDark(bgHex) : baseTheme.isDark;
+  const isDark = partColors.pageBg || colors ? isHexDark(bgHex) : baseTheme.isDark;
 
   const surfaceBg = colors
     ? colors.secondary || (isDark ? '#16161B' : '#FFFFFF')
@@ -339,5 +360,6 @@ export function resolveMenuAppearance(
     heroBackgroundImage,
     menuBackgroundImage,
     menuBackgroundMode,
+    partColors,
   };
 }

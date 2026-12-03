@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Download,
   Facebook,
   Instagram,
   MapPin,
@@ -15,19 +16,23 @@ import {
   Phone,
   Search,
   ShoppingBag,
+  Smartphone,
   Star,
   Tag,
   Truck,
   Utensils,
   UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import {
   CustomerThemeId,
   Language,
   MenuData,
+  SelectiveColorPartKey,
   TemplateSectionId,
   TemplateSettings,
   ThemeId,
+  resolveMenuStatus,
 } from '../types/menu';
 import { CUSTOMER_THEME_IDS, MENU_THEMES } from '../utils/themes';
 import { resolveMenuAppearance } from '../utils/themeLibrary';
@@ -49,6 +54,12 @@ import {
   resolveWelcomePhrase,
   saveCustomerTheme,
 } from '../utils/shortLink';
+import {
+  DEFAULT_HERO_FOOD_IMAGE,
+  loadHeroVideoUrl,
+  resolveRestaurantVideoKey,
+} from '../utils/heroVideoStorage';
+import { useMenuPWA } from '../utils/menuPwa';
 import { LanguageSwitch } from './LanguageSwitch';
 
 interface CustomerMenuViewProps {
@@ -57,6 +68,7 @@ interface CustomerMenuViewProps {
   onChangeLang: (lang: Language) => void;
   shortCode: string;
   customSettingsOverride?: TemplateSettings;
+  highlightedPart?: SelectiveColorPartKey | null;
 }
 
 const CUSTOMER_LABELS = {
@@ -151,12 +163,164 @@ function TikTokIcon({ className }: { className?: string }) {
   );
 }
 
-export function CustomerMenuView({
+export function CustomerMenuView(props: CustomerMenuViewProps) {
+  const { menu, lang } = props;
+  const status = resolveMenuStatus(menu);
+  const langMode = menu.menuLanguageMode || 'both';
+  const effectiveLang: Language =
+    langMode === 'ar' ? 'ar' : langMode === 'en' ? 'en' : lang;
+  const isRtl = effectiveLang === 'ar';
+  const restaurantName = isRtl
+    ? menu.restaurantNameAr || menu.restaurantNameEn
+    : menu.restaurantNameEn || menu.restaurantNameAr;
+
+  const optimizedLogo = optimizeCloudinaryUrl(menu.logo, 320);
+
+  if (status === 'paused') {
+    const sl = menu.socialLinks || {};
+    const waNum = (
+      sl.whatsappNumber ||
+      menu.whatsappPhone ||
+      sl.phone ||
+      menu.phone ||
+      ''
+    ).trim();
+    const restaurantTitle = restaurantName || 'المطعم';
+    const waHref = sl.whatsappLink?.trim()
+      ? normalizeExternalUrl(sl.whatsappLink)
+      : waNum
+      ? buildSocialWhatsAppUrl(waNum)
+      : buildWhatsAppHref(waNum, restaurantTitle, effectiveLang);
+    const contactHref =
+      waHref && waHref !== '#' ? waHref : buildTelHref(sl.phone || menu.phone || '');
+
+    return (
+      <div
+        dir="rtl"
+        className="min-h-screen w-full flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-amber-50 via-white to-amber-50/70 text-slate-900 font-ar"
+      >
+        <div className="max-w-md w-full rounded-3xl bg-white border border-amber-200 shadow-xl p-8 flex flex-col items-center space-y-5">
+          {optimizedLogo ? (
+            <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-amber-200 shadow-md bg-white flex items-center justify-center">
+              <img
+                src={optimizedLogo}
+                alt={restaurantName}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-contain"
+              />
+            </div>
+          ) : (
+            <div className="w-20 h-20 rounded-full bg-amber-100 border border-amber-200 flex items-center justify-center text-amber-700">
+              <UtensilsCrossed className="w-9 h-9" />
+            </div>
+          )}
+
+          {restaurantName && (
+            <p className="text-sm font-extrabold text-slate-700">
+              {restaurantName}
+            </p>
+          )}
+
+          <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-extrabold">
+            <span className="w-2 h-2 rounded-full bg-amber-500" />
+            <span>متوقف مؤقتاً</span>
+          </span>
+
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 leading-tight">
+            المنيو متوقف مؤقتاً
+          </h1>
+
+          <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+            نعتذر، المنيو متوقف مؤقتاً، حاول مرة أخرى قريباً
+          </p>
+
+          {contactHref && contactHref !== '#' && (
+            <a
+              href={contactHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full min-h-[48px] px-6 py-3 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white font-extrabold text-sm inline-flex items-center justify-center gap-2 shadow-md transition-colors"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>تواصل مع المطعم</span>
+            </a>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'closed') {
+    const hasHours = Boolean(
+      (menu.openTime && menu.openTime.trim()) ||
+        (menu.closeTime && menu.closeTime.trim())
+    );
+    return (
+      <div
+        dir="rtl"
+        className="min-h-screen w-full flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-slate-100 via-white to-slate-100 text-slate-900 font-ar"
+      >
+        <div className="max-w-md w-full rounded-3xl bg-white border border-red-200 shadow-xl p-8 flex flex-col items-center space-y-5">
+          {optimizedLogo ? (
+            <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-red-100 shadow-md bg-white flex items-center justify-center">
+              <img
+                src={optimizedLogo}
+                alt={restaurantName}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-contain"
+              />
+            </div>
+          ) : (
+            <div className="w-20 h-20 rounded-full bg-red-50 border border-red-200 flex items-center justify-center text-red-600">
+              <UtensilsCrossed className="w-9 h-9" />
+            </div>
+          )}
+
+          {restaurantName && (
+            <p className="text-sm font-extrabold text-slate-700">
+              {restaurantName}
+            </p>
+          )}
+
+          <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-red-100 text-red-700 text-xs font-extrabold">
+            <span className="w-2 h-2 rounded-full bg-red-500" />
+            <span>مغلق</span>
+          </span>
+
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 leading-tight">
+            المطعم مغلق حالياً
+          </h1>
+
+          <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+            المطعم مغلق حالياً، سنعود قريباً
+          </p>
+
+          {hasHours && (
+            <div className="w-full rounded-2xl bg-slate-50 border border-slate-200 px-4 py-3 flex items-center justify-center gap-2 text-xs sm:text-sm font-bold text-slate-700">
+              <Clock className="w-4 h-4 text-slate-500 shrink-0" />
+              <span>
+                ساعات العمل:{' '}
+                <span dir="ltr">
+                  {menu.openTime || '--:--'} – {menu.closeTime || '--:--'}
+                </span>
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return <ActiveCustomerMenuView {...props} />;
+}
+
+function ActiveCustomerMenuView({
   menu,
   lang,
   onChangeLang,
   shortCode,
   customSettingsOverride,
+  highlightedPart = null,
 }: CustomerMenuViewProps) {
   const langMode = menu.menuLanguageMode || 'both';
   const effectiveLang: Language =
@@ -181,10 +345,70 @@ export function CustomerMenuView({
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedAddr, setCopiedAddr] = useState(false);
   const [bottomQrUrl, setBottomQrUrl] = useState<string>('');
+  const [idbVideoUrl, setIdbVideoUrl] = useState<string>('');
+  const [showIosInstallModal, setShowIosInstallModal] = useState(false);
+  const [showDesktopInstallModal, setShowDesktopInstallModal] = useState(false);
 
+  const isPreviewMode = shortCode.startsWith('preview-');
+  const {
+    isInstalled: pwaInstalled,
+    isIOS,
+    canNativePrompt,
+    triggerNativeInstall,
+    markInstalledManually,
+  } = useMenuPWA(menu, shortCode, effectiveLang, isPreviewMode);
+
+  const rootPreviewRef = useRef<HTMLDivElement>(null);
   const colorDropdownRef = useRef<HTMLDivElement>(null);
   const categoriesAnchorRef = useRef<HTMLDivElement>(null);
   const galleryScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!highlightedPart || !rootPreviewRef.current) return;
+    const target = rootPreviewRef.current.querySelector<HTMLElement>(
+      `[data-color-part="${highlightedPart}"]`
+    );
+    if (!target) return;
+    // Scroll only the nearest scrollable preview container so outer page stays steady
+    let scrollParent: HTMLElement | null = target.parentElement;
+    while (scrollParent && scrollParent !== document.body) {
+      const style = window.getComputedStyle(scrollParent);
+      if (
+        (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+        scrollParent.scrollHeight > scrollParent.clientHeight
+      ) {
+        const parentRect = scrollParent.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const offsetTop =
+          targetRect.top -
+          parentRect.top +
+          scrollParent.scrollTop -
+          scrollParent.clientHeight / 2 +
+          targetRect.height / 2;
+        scrollParent.scrollTo({
+          top: Math.max(0, offsetTop),
+          behavior: 'smooth',
+        });
+        break;
+      }
+      scrollParent = scrollParent.parentElement;
+    }
+  }, [highlightedPart]);
+
+  useEffect(() => {
+    let active = true;
+    if (menu.heroBgType !== 'video' || menu.heroVideoUrl) {
+      setIdbVideoUrl('');
+      return;
+    }
+    const key = resolveRestaurantVideoKey(menu);
+    loadHeroVideoUrl(key).then((url) => {
+      if (active && url) setIdbVideoUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [menu.id, menu.shortCode, menu.heroBgType, menu.heroVideoUrl]);
 
   useEffect(() => {
     if (!allowColorChoice) {
@@ -321,15 +545,17 @@ export function CustomerMenuView({
   const sl = menu.socialLinks || {};
   const effectivePhone = (sl.phone || menu.phone || '').trim();
   const effectiveWaNum = (sl.whatsappNumber || menu.whatsappPhone || effectivePhone).trim();
+  const explicitWaLink = sl.whatsappLink?.trim()
+    ? normalizeExternalUrl(sl.whatsappLink)
+    : '';
   const directWhatsappUrl =
-    sl.whatsappLink?.trim()
-      ? normalizeExternalUrl(sl.whatsappLink)
-      : effectiveWaNum
-      ? buildSocialWhatsAppUrl(effectiveWaNum)
-      : '';
+    explicitWaLink || (effectiveWaNum ? buildSocialWhatsAppUrl(effectiveWaNum) : '');
+  const formattedWaHref = buildWhatsAppHref(effectiveWaNum, restaurantName, effectiveLang);
   const whatsappOrderHref =
-    buildWhatsAppHref(effectiveWaNum, restaurantName, effectiveLang) !== '#'
-      ? buildWhatsAppHref(effectiveWaNum, restaurantName, effectiveLang)
+    explicitWaLink && !(sl.whatsappNumber?.trim() || menu.whatsappPhone?.trim())
+      ? explicitWaLink
+      : formattedWaHref !== '#'
+      ? formattedWaHref
       : directWhatsappUrl || '#';
   const telHref = buildTelHref(effectivePhone);
 
@@ -392,16 +618,67 @@ export function CustomerMenuView({
 
   const showLangToggle = langMode === 'both';
 
+  const pc = theme.partColors || {};
+  const heroOverlayColor = pc.heroOverlay;
+  const restaurantNameColor = pc.restaurantName || '#FFFFFF';
+  const restaurantSubtitleColor = pc.restaurantSubtitle || 'rgba(255,255,255,0.95)';
+  const installBtnBgColor = pc.installBtnBg || '#FFFFFF';
+  const installBtnTextColor = pc.installBtnText || '#0F172A';
+  const categoryTitleColor = pc.categoryTitle || theme.accentBg;
+  const itemCardBgColor = pc.itemCardBg || theme.surfaceBg;
+  const itemNameColor = pc.itemName || theme.textPrimary;
+  const itemPriceColor = pc.priceColor || theme.accentBg;
+  const bottomBarBgColor = pc.bottomBarBg || theme.surfaceBg;
+  const pageBgColor = pc.pageBg || theme.canvasBg;
+
+  const getHighlightStyle = (part: SelectiveColorPartKey): React.CSSProperties => {
+    if (highlightedPart !== part) return {};
+    return {
+      outline: '2.5px dashed #F59E0B',
+      outlineOffset: part === 'heroOverlay' || part === 'pageBg' ? '-4px' : '3px',
+      boxShadow: '0 0 0 4px rgba(245, 158, 11, 0.28)',
+      borderRadius:
+        part === 'heroOverlay' || part === 'pageBg' ? undefined : '8px',
+    };
+  };
+
   const cardContainerStyle: React.CSSProperties = {
-    backgroundColor: theme.surfaceBg,
+    backgroundColor: itemCardBgColor,
     borderColor: theme.borderColor,
     borderRadius: `${theme.cardRadiusPx}px`,
     boxShadow: theme.cardStyle === 'minimal' ? 'none' : theme.shadowCss,
   };
 
-  const optimizedHeroBg = optimizeCloudinaryUrl(theme.heroBackgroundImage, 1400);
+  const rawHeroImg =
+    theme.heroBackgroundImage || menu.brandBgImage || DEFAULT_HERO_FOOD_IMAGE;
+  const optimizedHeroBg = optimizeCloudinaryUrl(rawHeroImg, 1400) || DEFAULT_HERO_FOOD_IMAGE;
+  const optimizedCoverFallback =
+    optimizeCloudinaryUrl(
+      menu.heroVideoCoverImage || theme.heroBackgroundImage || menu.brandBgImage,
+      1400
+    ) || DEFAULT_HERO_FOOD_IMAGE;
+  const effectiveHeroVideoUrl = menu.heroVideoUrl || idbVideoUrl;
+  const isVideoHeroActive =
+    menu.heroBgType === 'video' && Boolean(effectiveHeroVideoUrl);
+  const heroSubtitle = isRtl
+    ? menu.subtitleAr?.trim() || menu.subtitleEn?.trim() || ''
+    : menu.subtitleEn?.trim() || menu.subtitleAr?.trim() || '';
+
   const optimizedMenuBg = optimizeCloudinaryUrl(theme.menuBackgroundImage, 1600);
   const optimizedLogo = optimizeCloudinaryUrl(menu.logo, 360);
+
+  const handleInstallHeroClick = async () => {
+    if (pwaInstalled) return;
+    if (isIOS) {
+      setShowIosInstallModal(true);
+      return;
+    }
+    if (canNativePrompt) {
+      const outcome = await triggerNativeInstall();
+      if (outcome === 'accepted') return;
+    }
+    setShowDesktopInstallModal(true);
+  };
 
   const renderSection = (sectionId: TemplateSectionId) => {
     switch (sectionId) {
@@ -409,24 +686,64 @@ export function CustomerMenuView({
         return (
           <header
             key="hero"
-            className="relative px-5 sm:px-6 pt-9 pb-9 text-center flex flex-col items-center border-b overflow-hidden"
+            className="relative w-full min-h-[65svh] px-5 sm:px-8 pt-16 sm:pt-14 pb-10 text-center flex flex-col items-center justify-center border-b overflow-hidden"
             style={{
-              backgroundColor: theme.surfaceBg,
+              backgroundColor: '#0B0B0D',
               borderColor: theme.borderColor,
-              backgroundImage: optimizedHeroBg
-                ? `linear-gradient(to bottom, rgba(0,0,0,0.58), rgba(0,0,0,0.78)), url("${optimizedHeroBg}")`
-                : `radial-gradient(circle at 50% 0%, ${theme.accentBg}18, transparent 70%)`,
-              backgroundSize: 'cover',
-              backgroundPosition: 'center',
             }}
           >
-            {/* Logo */}
+            {/* Full-Width Background Image / Video Behind Logo */}
+            {isVideoHeroActive ? (
+              <>
+                {menu.heroVideoUseCover !== false && (
+                  <img
+                    src={optimizedCoverFallback}
+                    alt={restaurantName}
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 w-full h-full object-cover"
+                  />
+                )}
+                <video
+                  src={effectiveHeroVideoUrl}
+                  poster={
+                    menu.heroVideoUseCover !== false ? optimizedCoverFallback : undefined
+                  }
+                  autoPlay={menu.heroVideoAutoPlayMuted !== false}
+                  muted
+                  loop={menu.heroVideoLoop !== false}
+                  playsInline
+                  preload="metadata"
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+              </>
+            ) : (
+              <img
+                src={optimizedHeroBg}
+                alt={restaurantName}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover"
+              />
+            )}
+
+            {/* Hero Background Overlay (Selective or Default Gradient) */}
             <div
-              className="w-24 h-24 sm:w-28 sm:h-28 overflow-hidden border-2 shadow-lg mb-4 flex items-center justify-center relative z-10"
+              data-color-part="heroOverlay"
+              className={`absolute inset-0 pointer-events-none ${
+                heroOverlayColor
+                  ? ''
+                  : 'bg-gradient-to-t from-black/70 via-black/35 to-black/25'
+              }`}
               style={{
-                borderRadius: `${Math.min(24, Math.max(8, theme.cardRadiusPx))}px`,
-                borderColor: theme.accentBg,
-                backgroundColor: menu.logo ? 'transparent' : theme.surfaceElevated,
+                ...(heroOverlayColor ? { backgroundColor: heroOverlayColor } : {}),
+                ...getHighlightStyle('heroOverlay'),
+              }}
+            />
+
+            {/* Restaurant Logo (large circle, white border, shadow) */}
+            <div
+              className="w-28 h-28 sm:w-32 sm:h-32 rounded-full overflow-hidden border-4 border-white shadow-2xl mb-4 flex items-center justify-center relative z-10"
+              style={{
+                backgroundColor: menu.logo ? '#FFFFFF' : theme.surfaceElevated,
               }}
             >
               {optimizedLogo ? (
@@ -438,53 +755,55 @@ export function CustomerMenuView({
                 />
               ) : (
                 <UtensilsCrossed
-                  className="w-10 h-10"
+                  className="w-11 h-11"
                   style={{ color: theme.accentBg }}
                 />
               )}
             </div>
 
-            {/* Welcome Phrase */}
+            {/* Optional Welcome Phrase */}
             {welcomePhrase && (
-              <p
-                className="animate-welcome-fade mb-2.5 text-sm sm:text-base italic font-semibold tracking-wide max-w-md text-center relative z-10"
-                style={{ color: '#D4AF37' }}
-              >
+              <p className="animate-welcome-fade mb-2 text-xs sm:text-sm font-semibold tracking-wide max-w-md text-center text-[#FDE68A] drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)] relative z-10">
                 ⭐ {welcomePhrase} ⭐
               </p>
             )}
 
-            {/* Restaurant Name */}
+            {/* Restaurant Name in big elegant font */}
             <h1
-              className="text-3xl sm:text-4xl font-extrabold tracking-tight text-balance max-w-xl relative z-10"
+              data-color-part="restaurantName"
+              className="text-3xl sm:text-5xl font-extrabold tracking-tight text-balance max-w-2xl drop-shadow-[0_2px_12px_rgba(0,0,0,0.85)] relative z-10 px-2"
               style={{
                 fontFamily: headingFont,
-                color: optimizedHeroBg ? '#FFFFFF' : theme.textPrimary,
+                color: restaurantNameColor,
+                ...getHighlightStyle('restaurantName'),
               }}
             >
               {restaurantName}
             </h1>
 
-            {/* Main Address */}
-            {address && (
-              <a
-                href={buildGoogleMapsHref(address)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-2 inline-flex items-center gap-1.5 text-xs sm:text-sm hover:underline relative z-10"
+            {/* Subtitle below Restaurant Name */}
+            {heroSubtitle && (
+              <p
+                data-color-part="restaurantSubtitle"
+                className="mt-1.5 text-sm sm:text-base font-medium drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)] max-w-lg relative z-10 px-2"
                 style={{
-                  color: optimizedHeroBg
-                    ? 'rgba(255,255,255,0.88)'
-                    : theme.textSecondary,
+                  color: restaurantSubtitleColor,
+                  ...getHighlightStyle('restaurantSubtitle'),
                 }}
               >
-                <MapPin
-                  className="w-3.5 h-3.5 shrink-0"
-                  style={{ color: theme.accentBg }}
-                />
-                <span>{address}</span>
-              </a>
+                {heroSubtitle}
+              </p>
             )}
+
+            {/* OPEN Badge (green dot + OPEN) */}
+            <div className="mt-3 inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-black/50 backdrop-blur-sm border border-white/25 text-xs font-extrabold tracking-wider text-white shadow-md relative z-10">
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  openStatus === false ? 'bg-red-400' : 'bg-emerald-400'
+                }`}
+              />
+              <span>{openStatus === false ? 'CLOSED' : 'OPEN'}</span>
+            </div>
 
             {/* Optional Language Switch & Color Choice */}
             {(showLangToggle || allowColorChoice) && (
@@ -667,11 +986,11 @@ export function CustomerMenuView({
             >
               <Star
                 className="w-5 h-5 fill-current shrink-0"
-                style={{ color: theme.accentBg }}
+                style={{ color: categoryTitleColor }}
               />
               <h2
                 className="text-xl sm:text-2xl font-extrabold"
-                style={{ fontFamily: headingFont, color: theme.accentBg }}
+                style={{ fontFamily: headingFont, color: categoryTitleColor }}
               >
                 {labels.bestSellersSection}
               </h2>
@@ -713,13 +1032,13 @@ export function CustomerMenuView({
                     <div className="p-3.5 space-y-1.5">
                       <h3
                         className="text-sm font-extrabold truncate"
-                        style={{ fontFamily: headingFont, color: theme.textPrimary }}
+                        style={{ fontFamily: headingFont, color: itemNameColor }}
                       >
                         {name}
                       </h3>
                       <p
                         className="text-base font-extrabold tabular-nums"
-                        style={{ color: theme.accentBg }}
+                        style={{ color: itemPriceColor }}
                       >
                         {item.price} {labels.currency}
                       </p>
@@ -739,10 +1058,10 @@ export function CustomerMenuView({
               className="pb-2.5 border-b mb-4 flex items-center gap-2"
               style={{ borderColor: theme.borderColor }}
             >
-              <Tag className="w-5 h-5 shrink-0" style={{ color: theme.accentBg }} />
+              <Tag className="w-5 h-5 shrink-0" style={{ color: categoryTitleColor }} />
               <h2
                 className="text-xl sm:text-2xl font-extrabold"
-                style={{ fontFamily: headingFont, color: theme.accentBg }}
+                style={{ fontFamily: headingFont, color: categoryTitleColor }}
               >
                 {labels.offersSection}
               </h2>
@@ -785,13 +1104,13 @@ export function CustomerMenuView({
                     <div className="flex-1 min-w-0 space-y-1">
                       <span
                         className="text-[11px] font-extrabold uppercase tracking-wide"
-                        style={{ color: theme.accentBg }}
+                        style={{ color: itemPriceColor }}
                       >
                         {labels.offerBadge}
                       </span>
                       <h3
                         className="text-base font-extrabold truncate"
-                        style={{ fontFamily: headingFont, color: theme.textPrimary }}
+                        style={{ fontFamily: headingFont, color: itemNameColor }}
                       >
                         {name}
                       </h3>
@@ -806,7 +1125,7 @@ export function CustomerMenuView({
                       <div className="flex items-baseline gap-2 pt-0.5 tabular-nums">
                         <span
                           className="text-lg font-extrabold"
-                          style={{ color: theme.accentBg }}
+                          style={{ color: itemPriceColor }}
                         >
                           {item.price} {labels.currency}
                         </span>
@@ -913,7 +1232,7 @@ export function CustomerMenuView({
 
             {/* Category Dish Grids */}
             <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 space-y-10">
-              {visibleCategories.map((cat) => {
+              {visibleCategories.map((cat, catIdx) => {
                 const catName = isRtl
                   ? cat.nameAr || cat.nameEn
                   : cat.nameEn || cat.nameAr;
@@ -924,15 +1243,21 @@ export function CustomerMenuView({
                       style={{ borderColor: theme.borderColor }}
                     >
                       <h2
-                        className="text-xl sm:text-2xl font-extrabold"
-                        style={{ fontFamily: headingFont, color: theme.accentBg }}
+                        data-color-part={catIdx === 0 ? 'categoryTitle' : undefined}
+                        className="text-xl sm:text-2xl font-extrabold inline-block px-1"
+                        style={{
+                          fontFamily: headingFont,
+                          color: categoryTitleColor,
+                          ...(catIdx === 0 ? getHighlightStyle('categoryTitle') : {}),
+                        }}
                       >
                         {catName}
                       </h2>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
-                      {cat.items.map((item) => {
+                      {cat.items.map((item, itemIdx) => {
+                        const isFirstSampleItem = catIdx === 0 && itemIdx === 0;
                         const name = isRtl
                           ? item.nameAr || item.nameEn
                           : item.nameEn || item.nameAr;
@@ -943,10 +1268,16 @@ export function CustomerMenuView({
                         return (
                           <article
                             key={item.id}
+                            data-color-part={isFirstSampleItem ? 'itemCardBg' : undefined}
                             className={`border overflow-hidden flex flex-col transition-opacity ${
                               soldOut ? 'opacity-65 grayscale' : ''
                             }`}
-                            style={cardContainerStyle}
+                            style={{
+                              ...cardContainerStyle,
+                              ...(isFirstSampleItem
+                                ? getHighlightStyle('itemCardBg')
+                                : {}),
+                            }}
                           >
                             <div
                               className="relative aspect-square w-full overflow-hidden"
@@ -998,10 +1329,16 @@ export function CustomerMenuView({
                             <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-3">
                               <div>
                                 <h3
-                                  className="text-lg sm:text-xl font-extrabold leading-snug"
+                                  data-color-part={
+                                    isFirstSampleItem ? 'itemName' : undefined
+                                  }
+                                  className="text-lg sm:text-xl font-extrabold leading-snug inline-block"
                                   style={{
                                     fontFamily: headingFont,
-                                    color: theme.textPrimary,
+                                    color: itemNameColor,
+                                    ...(isFirstSampleItem
+                                      ? getHighlightStyle('itemName')
+                                      : {}),
                                   }}
                                 >
                                   {name}
@@ -1022,11 +1359,17 @@ export function CustomerMenuView({
                               >
                                 <div className="flex items-baseline gap-2 tabular-nums">
                                   <span
-                                    className="text-xl sm:text-2xl font-extrabold"
+                                    data-color-part={
+                                      isFirstSampleItem ? 'priceColor' : undefined
+                                    }
+                                    className="text-xl sm:text-2xl font-extrabold inline-block px-1"
                                     style={{
                                       color: soldOut
                                         ? theme.textSecondary
-                                        : theme.accentBg,
+                                        : itemPriceColor,
+                                      ...(isFirstSampleItem
+                                        ? getHighlightStyle('priceColor')
+                                        : {}),
                                     }}
                                   >
                                     {item.price} {labels.currency}
@@ -1461,10 +1804,10 @@ export function CustomerMenuView({
       case 'footer':
         return (
           <div key="footer" className="space-y-6">
-            {/* Contact Us + Social Links Card */}
-            {(address ||
-              effectivePhone ||
+            {/* Contact Us + Social Links Card (WhatsApp FIRST inside Follow Us) */}
+            {(effectivePhone ||
               effectiveWaNum ||
+              directWhatsappUrl ||
               extraCallNumbers.length > 0 ||
               showIgIcon ||
               showTiktokIcon ||
@@ -1473,110 +1816,54 @@ export function CustomerMenuView({
                 <div className="border p-5 space-y-4" style={cardContainerStyle}>
                   <h2
                     className="text-lg font-extrabold"
-                    style={{ fontFamily: headingFont, color: theme.accentBg }}
+                    style={{ fontFamily: headingFont, color: categoryTitleColor }}
                   >
                     {labels.contactTitle}
                   </h2>
 
-                  {address && (
-                    <div
-                      className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b"
-                      style={{ borderColor: theme.borderColor }}
-                    >
-                      <a
-                        href={buildGoogleMapsHref(address)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 text-sm font-semibold hover:underline"
-                        style={{ color: theme.textPrimary }}
-                      >
-                        <MapPin
-                          className="w-4 h-4 shrink-0"
-                          style={{ color: theme.accentBg }}
-                        />
-                        <span>{address}</span>
-                      </a>
+                  {(showPhoneIcon || extraCallNumbers.length > 0) && (
+                    <div className="flex flex-wrap gap-2.5">
+                      {showPhoneIcon && (
+                        <a
+                          href={telHref}
+                          dir="ltr"
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold tabular-nums"
+                          style={{
+                            borderColor: theme.borderColor,
+                            backgroundColor: theme.surfaceElevated,
+                            color: theme.textPrimary,
+                          }}
+                        >
+                          <Phone className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span>{effectivePhone}</span>
+                        </a>
+                      )}
 
-                      <button
-                        type="button"
-                        onClick={handleCopyAddress}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap"
-                        style={{
-                          borderColor: theme.borderColor,
-                          backgroundColor: theme.surfaceElevated,
-                          color: theme.textPrimary,
-                        }}
-                      >
-                        {copiedAddr ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-emerald-500" />
-                            <span>{labels.addressCopied}</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>{labels.copyAddress}</span>
-                          </>
-                        )}
-                      </button>
+                      {extraCallNumbers.map((num, idx) => (
+                        <a
+                          key={`${num}-${idx}`}
+                          href={buildTelHref(num)}
+                          dir="ltr"
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold tabular-nums"
+                          style={{
+                            borderColor: theme.borderColor,
+                            backgroundColor: theme.surfaceElevated,
+                            color: theme.textPrimary,
+                          }}
+                        >
+                          <Phone className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span>{num}</span>
+                        </a>
+                      ))}
                     </div>
                   )}
 
-                  <div className="flex flex-wrap gap-2.5">
-                    {showPhoneIcon && (
-                      <a
-                        href={telHref}
-                        dir="ltr"
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold tabular-nums"
-                        style={{
-                          borderColor: theme.borderColor,
-                          backgroundColor: theme.surfaceElevated,
-                          color: theme.textPrimary,
-                        }}
-                      >
-                        <Phone className="w-4 h-4 text-emerald-500 shrink-0" />
-                        <span>{effectivePhone}</span>
-                      </a>
-                    )}
-
-                    {showWaIcon && directWhatsappUrl && (
-                      <a
-                        href={directWhatsappUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        dir="ltr"
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs sm:text-sm font-bold tabular-nums"
-                      >
-                        <MessageCircle className="w-4 h-4 shrink-0" />
-                        <span>
-                          {labels.whatsappDirect}
-                          {effectiveWaNum ? `: ${effectiveWaNum}` : ''}
-                        </span>
-                      </a>
-                    )}
-
-                    {extraCallNumbers.map((num, idx) => (
-                      <a
-                        key={`${num}-${idx}`}
-                        href={buildTelHref(num)}
-                        dir="ltr"
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold tabular-nums"
-                        style={{
-                          borderColor: theme.borderColor,
-                          backgroundColor: theme.surfaceElevated,
-                          color: theme.textPrimary,
-                        }}
-                      >
-                        <Phone className="w-4 h-4 text-emerald-500 shrink-0" />
-                        <span>{num}</span>
-                      </a>
-                    ))}
-                  </div>
-
-                  {/* Enabled Social Media Links in Footer */}
-                  {(showIgIcon || showTiktokIcon || showFbIcon) && (
+                  {/* Follow & Contact Us Links — WhatsApp FIRST in the list */}
+                  {(showWaIcon || showIgIcon || showTiktokIcon || showFbIcon) && (
                     <div
-                      className="pt-3 border-t flex flex-wrap items-center gap-2.5"
+                      className={`flex flex-wrap items-center gap-2.5 ${
+                        showPhoneIcon || extraCallNumbers.length > 0 ? 'pt-3 border-t' : ''
+                      }`}
                       style={{ borderColor: theme.borderColor }}
                     >
                       <span
@@ -1585,6 +1872,18 @@ export function CustomerMenuView({
                       >
                         {labels.followUsTitle}:
                       </span>
+
+                      {showWaIcon && (directWhatsappUrl || whatsappOrderHref !== '#') && (
+                        <a
+                          href={directWhatsappUrl || whatsappOrderHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold transition-transform hover:-translate-y-0.5 shadow-xs"
+                        >
+                          <MessageCircle className="w-4 h-4 shrink-0" />
+                          <span>{labels.whatsappDirect}</span>
+                        </a>
+                      )}
 
                       {showIgIcon && (
                         <a
@@ -1672,12 +1971,14 @@ export function CustomerMenuView({
               </section>
             )}
 
-            {/* Bottom Call Now & Order Now Buttons */}
+            {/* Bottom Bar (Call Now + Order Now straight to WhatsApp + Main Address at very bottom) */}
             <footer
-              className="px-4 sm:px-6 py-6 border-t"
+              data-color-part="bottomBarBg"
+              className="px-4 sm:px-6 py-6 border-t space-y-5"
               style={{
-                backgroundColor: theme.surfaceBg,
+                backgroundColor: bottomBarBgColor,
                 borderColor: theme.borderColor,
+                ...getHighlightStyle('bottomBarBg'),
               }}
             >
               <div className="max-w-xl mx-auto grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1697,7 +1998,9 @@ export function CustomerMenuView({
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(e) => {
-                    if (!effectiveWaNum && !directWhatsappUrl) e.preventDefault();
+                    if (!whatsappOrderHref || whatsappOrderHref === '#') {
+                      e.preventDefault();
+                    }
                   }}
                   className="w-full py-4 px-5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-extrabold text-base flex items-center justify-center gap-2.5 shadow-md transition-colors whitespace-nowrap"
                 >
@@ -1705,6 +2008,51 @@ export function CustomerMenuView({
                   <span>{labels.orderNow}</span>
                 </a>
               </div>
+
+              {/* Restaurant Address Displayed at the Very Bottom of the Menu */}
+              {address && (
+                <div
+                  className="max-w-4xl mx-auto pt-4 border-t flex flex-wrap items-center justify-between gap-3"
+                  style={{ borderColor: theme.borderColor }}
+                >
+                  <a
+                    href={buildGoogleMapsHref(address)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold hover:underline"
+                    style={{ color: theme.textPrimary }}
+                  >
+                    <MapPin
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: categoryTitleColor }}
+                    />
+                    <span>{address}</span>
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={handleCopyAddress}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap"
+                    style={{
+                      borderColor: theme.borderColor,
+                      backgroundColor: theme.surfaceElevated,
+                      color: theme.textPrimary,
+                    }}
+                  >
+                    {copiedAddr ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>{labels.addressCopied}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{labels.copyAddress}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
             </footer>
           </div>
         );
@@ -1719,11 +2067,13 @@ export function CustomerMenuView({
 
   return (
     <div
+      ref={rootPreviewRef}
+      data-color-part="pageBg"
       dir={isRtl ? 'rtl' : 'ltr'}
       className="min-h-screen flex flex-col transition-colors duration-200 relative"
       style={{
         fontFamily: bodyFont,
-        backgroundColor: theme.canvasBg,
+        backgroundColor: pageBgColor,
         color: theme.textPrimary,
         backgroundImage: optimizedMenuBg
           ? `linear-gradient(to bottom, ${
@@ -1735,13 +2085,60 @@ export function CustomerMenuView({
         backgroundSize: optimizedMenuBg ? 'cover' : undefined,
         backgroundAttachment: optimizedMenuBg ? 'fixed' : undefined,
         backgroundPosition: optimizedMenuBg ? 'center' : undefined,
+        ...getHighlightStyle('pageBg'),
       }}
     >
+      {/* PWA Install Button Pinned at Very Top Right of the Page */}
+      <div className="absolute top-3 right-3 z-30 no-print">
+        {pwaInstalled ? (
+          <button
+            type="button"
+            disabled
+            data-color-part="installBtnBg"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full font-extrabold text-[11px] sm:text-xs shadow-xl opacity-90 cursor-not-allowed whitespace-nowrap"
+            style={{
+              backgroundColor: installBtnBgColor,
+              color: installBtnTextColor,
+              ...getHighlightStyle('installBtnBg'),
+            }}
+          >
+            <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            <span
+              data-color-part="installBtnText"
+              style={getHighlightStyle('installBtnText')}
+            >
+              تم التثبيت - افتح من الشاشة الرئيسية
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-color-part="installBtnBg"
+            onClick={() => void handleInstallHeroClick()}
+            title="ثبته وافتحه في ثانية بعد كده"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full font-extrabold text-[11px] sm:text-xs shadow-xl transition-transform active:scale-95 cursor-pointer whitespace-nowrap"
+            style={{
+              backgroundColor: installBtnBgColor,
+              color: installBtnTextColor,
+              ...getHighlightStyle('installBtnBg'),
+            }}
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span
+              data-color-part="installBtnText"
+              style={getHighlightStyle('installBtnText')}
+            >
+              تثبيت المنيو كتطبيق
+            </span>
+          </button>
+        )}
+      </div>
+
       {/* Sections Rendered Dynamically in Admin Layout Order */}
       <div
         className={
           theme.layoutOrder[0] === 'hero'
-            ? theme.sectionPaddingClass.replace(/^py-\S+/, 'pb-8')
+            ? theme.sectionPaddingClass.replace(/^py-\S+/, '')
             : theme.sectionPaddingClass
         }
       >
@@ -1808,6 +2205,160 @@ export function CustomerMenuView({
               <Phone className="w-4 h-4" />
             </a>
           )}
+        </div>
+      )}
+
+      {/* iPhone Safari Install Tutorial Modal */}
+      {showIosInstallModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4 no-print"
+          onClick={() => setShowIosInstallModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-label="تثبيت المنيو على الآيفون"
+            className="w-full max-w-md rounded-3xl bg-white text-slate-900 p-5 sm:p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-5 h-5 text-slate-900" />
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                  تثبيت {restaurantName} على الآيفون
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowIosInstallModal(false)}
+                aria-label="إغلاق"
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-slate-100 border border-slate-200 p-3.5 text-center space-y-2.5">
+              <div className="max-w-[240px] mx-auto rounded-xl bg-white border border-slate-200 px-4 py-2 flex items-center justify-between shadow-xs">
+                <span className="text-slate-300 text-sm">‹</span>
+                <span className="text-slate-300 text-sm">›</span>
+                <div className="w-9 h-9 rounded-xl bg-amber-100 border-2 border-amber-500 flex items-center justify-center text-slate-900">
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="w-5 h-5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M12 3v12" />
+                    <path d="m8 7 4-4 4 4" />
+                    <path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
+                  </svg>
+                </div>
+                <span className="text-slate-300 text-sm">□</span>
+              </div>
+              <p dir="rtl" className="text-xs font-extrabold text-slate-800">
+                دوس على زر المشاركة &gt; Add to Home Screen &gt; Add
+              </p>
+            </div>
+
+            <ol className="space-y-2 text-xs sm:text-sm font-bold text-slate-700">
+              <li className="flex items-start gap-2.5">
+                <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-extrabold flex items-center justify-center shrink-0 tabular-nums">
+                  1
+                </span>
+                <span>دوس على زر المشاركة (Share) في أسفل Safari</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-extrabold flex items-center justify-center shrink-0 tabular-nums">
+                  2
+                </span>
+                <span>اختار Add to Home Screen</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-extrabold flex items-center justify-center shrink-0 tabular-nums">
+                  3
+                </span>
+                <span>اضغط Add عشان يظهر المنيو على الشاشة الرئيسية</span>
+              </li>
+            </ol>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  markInstalledManually();
+                  setShowIosInstallModal(false);
+                }}
+                className="flex-1 min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                <span>تم التثبيت</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowIosInstallModal(false)}
+                className="min-h-[44px] px-4 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Browser Install Guide Modal (when native prompt is unavailable on desktop/in-app browser) */}
+      {showDesktopInstallModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+          onClick={() => setShowDesktopInstallModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-label="تثبيت المنيو كتطبيق"
+            className="w-full max-w-md rounded-3xl bg-white text-slate-900 p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                تثبيت منيو {restaurantName} كتطبيق
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowDesktopInstallModal(false)}
+                aria-label="إغلاق"
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              لتثبيت المنيو على جهازك، اضغط على أيقونة التثبيت في شريط العنوان أو من قائمة المتصفح (⋮) واختر «تثبيت التطبيق / Add to Home Screen».
+            </p>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  markInstalledManually();
+                  setShowDesktopInstallModal(false);
+                }}
+                className="flex-1 min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                <span>تم التثبيت</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowDesktopInstallModal(false)}
+                className="min-h-[44px] px-4 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -105,5 +105,9 @@
   },
   "trashed": {},
   "templateSettings": {},
-  "images": {}
+  "images": {},
+  "siteSettings": {},
+  "adminCredentials": {
+    "session_signing_secret": "06c4b27cb3c36d04d43390b4c049de97639f283491611532ba1889aeed6ad5a0"
+  }
 }

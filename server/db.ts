@@ -11,8 +11,22 @@ import {
   tursoListMenus,
   tursoSetAdminCredential,
   tursoSetSetting,
+  tursoUpdateMenuStatus,
   tursoUpsertMenu,
 } from './turso.js';
+
+export type ServerMenuStatus = 'active' | 'paused' | 'closed';
+
+export function resolveServerMenuStatus(menu: any): ServerMenuStatus {
+  if (
+    menu?.menuStatus === 'active' ||
+    menu?.menuStatus === 'paused' ||
+    menu?.menuStatus === 'closed'
+  ) {
+    return menu.menuStatus;
+  }
+  return menu?.isActive === false ? 'closed' : 'active';
+}
 
 const CONNECTION_STRING =
   process.env.DATABASE_URL ||
@@ -90,6 +104,7 @@ const MIGRATION_STATEMENTS = [
     show_qr_code BOOLEAN DEFAULT FALSE,
     custom_domain TEXT DEFAULT '',
     is_active BOOLEAN DEFAULT TRUE,
+    menu_status TEXT DEFAULT 'active',
     deleted_at BIGINT,
     menu_data_json JSONB,
     created_at TIMESTAMPTZ DEFAULT NOW(),
@@ -104,6 +119,7 @@ const MIGRATION_STATEMENTS = [
   `ALTER TABLE menus ADD COLUMN IF NOT EXISTS logo_public_id TEXT DEFAULT ''`,
   `ALTER TABLE menus ADD COLUMN IF NOT EXISTS template_id TEXT DEFAULT ''`,
   `ALTER TABLE menus ADD COLUMN IF NOT EXISTS template_settings JSONB`,
+  `ALTER TABLE menus ADD COLUMN IF NOT EXISTS menu_status TEXT DEFAULT 'active'`,
   `ALTER TABLE menus ADD COLUMN IF NOT EXISTS deleted_at BIGINT`,
   `ALTER TABLE menus ADD COLUMN IF NOT EXISTS menu_data_json JSONB`,
   `CREATE TABLE IF NOT EXISTS categories (
@@ -523,22 +539,114 @@ export async function dbGetMenuByShortCode(shortCode: string): Promise<any | nul
   const pool = getPool();
   if (!pool) {
     const store = readLocalStore();
-    return (
-      Object.values(store.menus).find((m) => m.shortCode === shortCode) || null
-    );
+    const found =
+      Object.values(store.menus).find((m) => m.shortCode === shortCode) || null;
+    if (!found) return null;
+    const status = resolveServerMenuStatus(found);
+    return { ...found, menuStatus: status, isActive: status === 'active' };
   }
   await ensureMigrated();
   const res = await pool.query(
-    `SELECT menu_data_json FROM menus WHERE short_code = $1 AND deleted_at IS NULL LIMIT 1`,
+    `SELECT menu_data_json, menu_status, is_active FROM menus WHERE short_code = $1 AND deleted_at IS NULL LIMIT 1`,
     [shortCode]
   );
-  return res.rows[0]?.menu_data_json || null;
+  const row = res.rows[0];
+  if (!row?.menu_data_json) return null;
+  const parsed = row.menu_data_json;
+  const status = resolveServerMenuStatus({
+    menuStatus: row.menu_status || parsed.menuStatus,
+    isActive: row.is_active !== false && parsed.isActive !== false,
+  });
+  return { ...parsed, menuStatus: status, isActive: status === 'active' };
+}
+
+export async function dbUpdateMenuStatus(
+  idOrCode: string,
+  menuStatus: ServerMenuStatus,
+  fallbackMenu?: any
+): Promise<any | null> {
+  if (isTursoConfigured()) {
+    const updated = await tursoUpdateMenuStatus(idOrCode, menuStatus);
+    if (updated) return updated;
+    if (fallbackMenu) {
+      return dbUpsertMenu({
+        ...fallbackMenu,
+        id: fallbackMenu.id || idOrCode,
+        menuStatus,
+        isActive: menuStatus === 'active',
+      });
+    }
+    return null;
+  }
+
+  const pool = getPool();
+  if (!pool) {
+    const store = readLocalStore();
+    const matchKey = Object.keys(store.menus).find(
+      (k) => k === idOrCode || store.menus[k]?.shortCode === idOrCode
+    );
+    if (matchKey) {
+      const next = {
+        ...store.menus[matchKey],
+        menuStatus,
+        isActive: menuStatus === 'active',
+      };
+      store.menus[matchKey] = next;
+      writeLocalStore(store);
+      return next;
+    }
+    if (fallbackMenu) {
+      return dbUpsertMenu({
+        ...fallbackMenu,
+        id: fallbackMenu.id || idOrCode,
+        menuStatus,
+        isActive: menuStatus === 'active',
+      });
+    }
+    return null;
+  }
+
+  await ensureMigrated();
+  const res = await pool.query(
+    `SELECT id, menu_data_json FROM menus WHERE id = $1 OR short_code = $1 LIMIT 1`,
+    [idOrCode]
+  );
+  const row = res.rows[0];
+  if (!row) {
+    if (fallbackMenu) {
+      return dbUpsertMenu({
+        ...fallbackMenu,
+        id: fallbackMenu.id || idOrCode,
+        menuStatus,
+        isActive: menuStatus === 'active',
+      });
+    }
+    return null;
+  }
+  const next = {
+    ...(row.menu_data_json || {}),
+    id: row.id,
+    menuStatus,
+    isActive: menuStatus === 'active',
+  };
+  await pool.query(
+    `UPDATE menus SET menu_status = $1, is_active = $2, menu_data_json = $3::jsonb, updated_at = NOW() WHERE id = $4`,
+    [menuStatus, menuStatus === 'active', JSON.stringify(next), row.id]
+  );
+  return next;
 }
 
 export async function dbUpsertMenu(menu: any): Promise<any> {
   const menuId = menu.id || menu.shortCode || `client-${Date.now()}`;
   const shortCode = menu.shortCode || menuId;
-  const normalized = { ...menu, id: menuId, shortCode };
+  const status = resolveServerMenuStatus(menu);
+  const normalized = {
+    ...menu,
+    id: menuId,
+    shortCode,
+    menuStatus: status,
+    isActive: status === 'active',
+  };
 
   if (isTursoConfigured()) {
     return tursoUpsertMenu(normalized, extractImagesFromMenu(normalized));
@@ -572,7 +680,7 @@ export async function dbUpsertMenu(menu: any): Promise<any> {
         menu_bg_mode, menu_bg_image_url, menu_bg_image_public_id, menu_bg_color,
         theme, template_id, template_settings,
         allow_customer_color_choice, show_qr_code, custom_domain,
-        is_active, deleted_at, menu_data_json, updated_at
+        is_active, menu_status, deleted_at, menu_data_json, updated_at
       ) VALUES (
         $1, $2, $3, $4, $5,
         $6, $7, $8, $9, $10, $11,
@@ -583,7 +691,7 @@ export async function dbUpsertMenu(menu: any): Promise<any> {
         $29, $30, $31, $32,
         $33, $34, $35::jsonb,
         $36, $37, $38,
-        $39, NULL, $40::jsonb, NOW()
+        $39, $40, NULL, $41::jsonb, NOW()
       )
       ON CONFLICT (id) DO UPDATE SET
         short_code = EXCLUDED.short_code,
@@ -624,6 +732,7 @@ export async function dbUpsertMenu(menu: any): Promise<any> {
         show_qr_code = EXCLUDED.show_qr_code,
         custom_domain = EXCLUDED.custom_domain,
         is_active = EXCLUDED.is_active,
+        menu_status = EXCLUDED.menu_status,
         deleted_at = NULL,
         menu_data_json = EXCLUDED.menu_data_json,
         updated_at = NOW()`,
@@ -669,6 +778,7 @@ export async function dbUpsertMenu(menu: any): Promise<any> {
         Boolean(normalized.showQrCode),
         normalized.customDomain || '',
         normalized.isActive !== false,
+        normalized.menuStatus,
         JSON.stringify(normalized),
       ]
     );

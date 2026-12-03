@@ -338,6 +338,7 @@ export async function generateSqlBackup(): Promise<{
           'show_qr_code',
           'custom_domain',
           'is_active',
+          'menu_status',
           'deleted_at',
           'menu_data_json',
         ],
@@ -381,6 +382,7 @@ export async function generateSqlBackup(): Promise<{
           m.showQrCode ? 1 : 0,
           m.customDomain || '',
           m.isActive !== false ? 1 : 0,
+          m.menuStatus || (m.isActive !== false ? 'active' : 'closed'),
           entry.deletedAt,
           JSON.stringify(m),
         ]
@@ -869,7 +871,18 @@ export async function restoreSqlBackup(sqlText: string): Promise<{
         allowCustomerColorChoice: Boolean(Number(row.allow_customer_color_choice || 0)),
         showQrCode: Boolean(Number(row.show_qr_code || 0)),
         customDomain: String(row.custom_domain || '') || undefined,
-        isActive: Number(row.is_active ?? 1) !== 0,
+        menuStatus:
+          row.menu_status === 'active' ||
+          row.menu_status === 'paused' ||
+          row.menu_status === 'closed'
+            ? row.menu_status
+            : Number(row.is_active ?? 1) !== 0
+            ? 'active'
+            : 'closed',
+        isActive:
+          row.menu_status
+            ? row.menu_status === 'active'
+            : Number(row.is_active ?? 1) !== 0,
         categories: mCats,
         branches: mBranches,
         socialLinks: soc

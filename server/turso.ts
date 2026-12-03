@@ -61,6 +61,7 @@ export const TURSO_SCHEMA_STATEMENTS = [
     show_qr_code INTEGER DEFAULT 0,
     custom_domain TEXT DEFAULT '',
     is_active INTEGER DEFAULT 1,
+    menu_status TEXT DEFAULT 'active',
     deleted_at INTEGER,
     menu_data_json TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -187,6 +188,19 @@ export async function ensureTursoSchema(force = false): Promise<Client | null> {
     for (const stmt of TURSO_SCHEMA_STATEMENTS) {
       await client.execute(stmt);
     }
+    try {
+      const info = await client.execute(`PRAGMA table_info(menus)`);
+      const hasMenuStatus = info.rows.some(
+        (r) => String(r.name || '') === 'menu_status'
+      );
+      if (!hasMenuStatus) {
+        await client.execute(
+          `ALTER TABLE menus ADD COLUMN menu_status TEXT DEFAULT 'active'`
+        );
+      }
+    } catch {
+      // Ignore if already added or unsupported
+    }
     tursoSchemaReady = true;
   }
   return client;
@@ -275,21 +289,44 @@ export async function tursoListMenus(): Promise<{
         parsed = null;
       }
     }
-    const hydrated = parsed || {
-      id: String(row.id),
-      shortCode: String(row.short_code),
-      restaurantType: String(row.restaurant_type || 'restaurant'),
-      restaurantNameAr: String(row.restaurant_name_ar || ''),
-      restaurantNameEn: String(row.restaurant_name_en || ''),
-      menuLanguageMode: String(row.menu_language_mode || 'both'),
-      phone: String(row.phone || ''),
-      whatsappPhone: String(row.whatsapp_phone || ''),
-      logo: String(row.logo_url || ''),
-      logoPublicId: String(row.logo_public_id || ''),
-      theme: String(row.theme || 'black-gold'),
-      isActive: Number(row.is_active ?? 1) === 1,
-      categories: [],
-    };
+    const rowStatusRaw = row.menu_status ? String(row.menu_status) : '';
+    const parsedStatusRaw = parsed?.menuStatus ? String(parsed.menuStatus) : '';
+    const effectiveIsActive = Number(row.is_active ?? 1) === 1;
+    const resolvedStatus =
+      parsedStatusRaw === 'active' ||
+      parsedStatusRaw === 'paused' ||
+      parsedStatusRaw === 'closed'
+        ? parsedStatusRaw
+        : rowStatusRaw === 'active' ||
+          rowStatusRaw === 'paused' ||
+          rowStatusRaw === 'closed'
+        ? rowStatusRaw
+        : parsed?.isActive === false || !effectiveIsActive
+        ? 'closed'
+        : 'active';
+
+    const hydrated = parsed
+      ? {
+          ...parsed,
+          menuStatus: resolvedStatus,
+          isActive: resolvedStatus === 'active',
+        }
+      : {
+          id: String(row.id),
+          shortCode: String(row.short_code),
+          restaurantType: String(row.restaurant_type || 'restaurant'),
+          restaurantNameAr: String(row.restaurant_name_ar || ''),
+          restaurantNameEn: String(row.restaurant_name_en || ''),
+          menuLanguageMode: String(row.menu_language_mode || 'both'),
+          phone: String(row.phone || ''),
+          whatsappPhone: String(row.whatsapp_phone || ''),
+          logo: String(row.logo_url || ''),
+          logoPublicId: String(row.logo_public_id || ''),
+          theme: String(row.theme || 'black-gold'),
+          menuStatus: resolvedStatus,
+          isActive: resolvedStatus === 'active',
+          categories: [],
+        };
     const deletedAt = row.deleted_at ? Number(row.deleted_at) : null;
     if (deletedAt) {
       if (now - deletedAt < sevenDaysMs) {
@@ -306,16 +343,74 @@ export async function tursoGetMenuByShortCode(shortCode: string): Promise<any | 
   const client = await ensureTursoSchema();
   if (!client) return null;
   const res = await client.execute({
-    sql: `SELECT menu_data_json FROM menus WHERE short_code = ? AND deleted_at IS NULL LIMIT 1`,
+    sql: `SELECT menu_data_json, menu_status, is_active FROM menus WHERE short_code = ? AND deleted_at IS NULL LIMIT 1`,
     args: [shortCode],
   });
-  const raw = res.rows[0]?.menu_data_json;
-  if (!raw) return null;
+  const row = res.rows[0];
+  if (!row?.menu_data_json) return null;
   try {
-    return JSON.parse(String(raw));
+    const parsed = JSON.parse(String(row.menu_data_json));
+    const rowStatusRaw = row.menu_status ? String(row.menu_status) : '';
+    const parsedStatusRaw = parsed?.menuStatus ? String(parsed.menuStatus) : '';
+    const resolvedStatus =
+      rowStatusRaw === 'active' ||
+      rowStatusRaw === 'paused' ||
+      rowStatusRaw === 'closed'
+        ? rowStatusRaw
+        : parsedStatusRaw === 'active' ||
+          parsedStatusRaw === 'paused' ||
+          parsedStatusRaw === 'closed'
+        ? parsedStatusRaw
+        : Number(row.is_active ?? 1) === 0 || parsed?.isActive === false
+        ? 'closed'
+        : 'active';
+    return {
+      ...parsed,
+      menuStatus: resolvedStatus,
+      isActive: resolvedStatus === 'active',
+    };
   } catch {
     return null;
   }
+}
+
+export async function tursoUpdateMenuStatus(
+  idOrCode: string,
+  menuStatus: 'active' | 'paused' | 'closed'
+): Promise<any | null> {
+  const client = await ensureTursoSchema();
+  if (!client) return null;
+  const res = await client.execute({
+    sql: `SELECT id, menu_data_json FROM menus WHERE id = ? OR short_code = ? LIMIT 1`,
+    args: [idOrCode, idOrCode],
+  });
+  const row = res.rows[0];
+  if (!row) return null;
+
+  let parsed: any = {};
+  if (row.menu_data_json) {
+    try {
+      parsed = JSON.parse(String(row.menu_data_json));
+    } catch {
+      parsed = {};
+    }
+  }
+  const updated = {
+    ...parsed,
+    id: String(row.id),
+    menuStatus,
+    isActive: menuStatus === 'active',
+  };
+  await client.execute({
+    sql: `UPDATE menus SET menu_status = ?, is_active = ?, menu_data_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+    args: [
+      menuStatus,
+      menuStatus === 'active' ? 1 : 0,
+      JSON.stringify(updated),
+      String(row.id),
+    ],
+  });
+  return updated;
 }
 
 export async function tursoUpsertMenu(
@@ -340,8 +435,8 @@ export async function tursoUpsertMenu(
       menu_bg_mode, menu_bg_image_url, menu_bg_image_public_id, menu_bg_color,
       theme, template_id, template_settings,
       allow_customer_color_choice, show_qr_code, custom_domain,
-      is_active, deleted_at, menu_data_json, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, CURRENT_TIMESTAMP)
+      is_active, menu_status, deleted_at, menu_data_json, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(id) DO UPDATE SET
       short_code = excluded.short_code,
       restaurant_type = excluded.restaurant_type,
@@ -381,6 +476,7 @@ export async function tursoUpsertMenu(
       show_qr_code = excluded.show_qr_code,
       custom_domain = excluded.custom_domain,
       is_active = excluded.is_active,
+      menu_status = excluded.menu_status,
       deleted_at = NULL,
       menu_data_json = excluded.menu_data_json,
       updated_at = CURRENT_TIMESTAMP`,
@@ -424,6 +520,7 @@ export async function tursoUpsertMenu(
       normalized.showQrCode ? 1 : 0,
       normalized.customDomain || '',
       normalized.isActive !== false ? 1 : 0,
+      normalized.menuStatus || (normalized.isActive !== false ? 'active' : 'closed'),
       JSON.stringify(normalized),
     ],
   });

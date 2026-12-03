@@ -1,4 +1,4 @@
-import { MenuData, TemplateSettings, TrashedMenuItem } from '../types/menu';
+import { MenuData, MenuStatus, TemplateSettings, TrashedMenuItem } from '../types/menu';
 
 // Admin session token held strictly in JS memory (never in localStorage or sessionStorage)
 let adminSessionToken: string | null = null;
@@ -189,8 +189,12 @@ export async function apiFetchMenus(): Promise<{
   trashed: TrashedMenuItem[];
 } | null> {
   try {
-    const res = await fetch('/api/menus', {
-      headers: getAdminAuthHeaders(),
+    const res = await fetch(`/api/menus?_t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: getAdminAuthHeaders({
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache',
+      }),
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -204,26 +208,113 @@ export async function apiFetchMenus(): Promise<{
   }
 }
 
+export type FreshMenuFetchResult =
+  | { outcome: 'ok'; menu: MenuData }
+  | { outcome: 'not_found' }
+  | { outcome: 'network_error' };
+
+export async function apiFetchFreshMenuByShortCode(
+  shortCode: string
+): Promise<FreshMenuFetchResult> {
+  try {
+    const res = await fetch(
+      `/api/menus/${encodeURIComponent(shortCode)}?_t=${Date.now()}`,
+      {
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+        },
+      }
+    );
+    if (res.status === 404) {
+      return { outcome: 'not_found' };
+    }
+    if (!res.ok) {
+      return { outcome: 'network_error' };
+    }
+    const data = await res.json();
+    if (!data?.menu) return { outcome: 'not_found' };
+    return { outcome: 'ok', menu: data.menu as MenuData };
+  } catch {
+    return { outcome: 'network_error' };
+  }
+}
+
 export async function apiFetchMenuByShortCode(
   shortCode: string
 ): Promise<MenuData | null> {
+  const result = await apiFetchFreshMenuByShortCode(shortCode);
+  return result.outcome === 'ok' ? result.menu : null;
+}
+
+export async function apiUpdateMenuStatus(
+  idOrCode: string,
+  menuStatus: MenuStatus,
+  fallbackMenu?: MenuData
+): Promise<{
+  ok: boolean;
+  menuStatus?: MenuStatus;
+  menu?: MenuData;
+  error?: string;
+}> {
   try {
-    const res = await fetch(`/api/menus/${encodeURIComponent(shortCode)}`);
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.menu || null;
-  } catch {
-    return null;
+    const sanitizedMenu = fallbackMenu
+      ? {
+          ...fallbackMenu,
+          menuStatus,
+          isActive: menuStatus === 'active',
+          heroVideoUrl:
+            fallbackMenu.heroVideoUrl &&
+            !fallbackMenu.heroVideoUrl.startsWith('blob:')
+              ? fallbackMenu.heroVideoUrl
+              : undefined,
+        }
+      : undefined;
+
+    const res = await fetch(
+      `/api/menus/${encodeURIComponent(idOrCode)}/status`,
+      {
+        method: 'PATCH',
+        cache: 'no-store',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ menuStatus, menu: sanitizedMenu }),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: data?.error || 'Failed to update menu status',
+      };
+    }
+    return {
+      ok: true,
+      menuStatus: (data.menuStatus || menuStatus) as MenuStatus,
+      menu: data.menu as MenuData | undefined,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Network error updating menu status',
+    };
   }
 }
 
 export async function apiSaveMenu(menu: MenuData): Promise<MenuData | null> {
   try {
     const id = menu.id || menu.shortCode || `client-${Date.now()}`;
+    const payload: MenuData = {
+      ...menu,
+      heroVideoUrl:
+        menu.heroVideoUrl && !menu.heroVideoUrl.startsWith('blob:')
+          ? menu.heroVideoUrl
+          : undefined,
+    };
     const res = await fetch(`/api/menus/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(menu),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) return null;
     const data = await res.json();
